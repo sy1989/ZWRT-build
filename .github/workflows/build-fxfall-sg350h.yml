@@ -10,8 +10,14 @@
 #   3) 编译完成后把 *.bin/*.itb/*sdk*/*imagebuilder*/SHA256SUMS.txt 挂到 Release。
 #   4) 发布成功后才把该 SHA 写回 LAST_COMMIT；发布失败则不写，下次会重试。
 #
-# 需要的一次性设置（本仓库 Settings -> Secrets and variables -> Actions -> Variables）：
-#   LAST_COMMIT 可留空（首次运行会自动创建）；也可预先填 40 位上游 SHA。
+# 需要的一次性设置：
+#   - 本仓库 Settings -> Secrets and variables -> Actions -> Variables：
+#       LAST_COMMIT 可留空，也可预先填 40 位上游 SHA。
+#   - 本仓库 Settings -> Secrets and variables -> Actions -> Secrets：
+#       ZWRT_PAT = 有本仓库 Variables(write) 权限的 Personal Access Token。
+#       原因：GitHub 不允许 GITHUB_TOKEN 写仓库变量（没有 variables 权限 scope），
+#       用 github.token 调 variables API 会得到 403 Resource not accessible by integration。
+#       该 token 只在这一步使用，Release 上传仍用 GITHUB_TOKEN。
 #
 # 注意：Release 建在本仓库 sy1989/ZWRT-build，tag 指向本仓库默认分支；
 # 上游 commit SHA 只出现在 tag 名和 Release Notes 里（跨仓库 SHA 不能作为 --target）。
@@ -37,11 +43,10 @@ concurrency:
   group: fxfall-zwrt-daily-sg350h
   cancel-in-progress: false
 
-# contents: write -> 创建 Release / 上传资产
-# actions:  write -> 读写仓库变量 LAST_COMMIT
+# contents: write -> 创建 Release / 上传资产（GITHUB_TOKEN 足够）
+# 注意：写仓库变量需要 PAT，GITHUB_TOKEN 没有 variables 权限，见下方写回步骤。
 permissions:
   contents: write
-  actions: write
 
 # 不要改成 TARGET / SUBTARGET：OpenWrt 的 make 子进程会继承 workflow env，
 # 大写 TARGET 会覆盖 libffi 等包的 tdep 目录名，导致诡异的编译失败。
@@ -386,12 +391,17 @@ jobs:
           echo "- ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
 
       # 只在上一步（发布）成功后执行：发布失败就保留旧 LAST_COMMIT，下次继续重试。
+      # 必须用 PAT：GITHUB_TOKEN 没有 "Variables: write" 权限，调 variables API 必 403。
       - name: 写回 LAST_COMMIT
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ZWRT_PAT }}
           SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::缺少仓库 Secret ZWRT_PAT（需 Variables: write 权限），无法写回 LAST_COMMIT"
+            exit 1
+          fi
           API="repos/${GITHUB_REPOSITORY}/actions/variables/LAST_COMMIT"
           if gh api "${API}" >/dev/null 2>&1; then
             gh api -X PATCH "${API}" -f name=LAST_COMMIT -f value="${SHA}" >/dev/null
