@@ -1,0 +1,414 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# 每天（东八区 02:00）拉取 fxfall/ZWRT 最新 commit，编译 SG350H 固件 + SDK + ImageBuilder，
+# 直接发布到本仓库的 Release，不写 Artifacts。
+#
+# 流程：
+#   1) 用 git ls-remote 读上游 master 的 HEAD，与本仓库变量 LAST_COMMIT 比较；
+#      相同则整条 build job 跳过（连源码都不拉）。
+#   2) 不同则按该 SHA .pin 住版本 checkout 上游，避免 check 与 build 之间上游又更新。
+#   3) 编译完成后把 *.bin/*.itb/*sdk*/*imagebuilder*/SHA256SUMS.txt 挂到 Release。
+#   4) 发布成功后才把该 SHA 写回 LAST_COMMIT；发布失败则不写，下次会重试。
+#
+# 需要的一次性设置（本仓库 Settings -> Secrets and variables -> Actions -> Variables）：
+#   LAST_COMMIT 可留空（首次运行会自动创建）；也可预先填 40 位上游 SHA。
+#
+# 注意：Release 建在本仓库 sy1989/ZWRT-build，tag 指向本仓库默认分支；
+# 上游 commit SHA 只出现在 tag 名和 Release Notes 里（跨仓库 SHA 不能作为 --target）。
+# 因此 gh release 全部显式带 --repo "$GITHUB_REPOSITORY"，否则会误指向 fxfall/ZWRT。
+
+name: Daily Build fxfall/ZWRT (SG350H)
+
+on:
+  # GitHub cron 用 UTC；18:00 UTC = 次日 02:00 东八区。
+  schedule:
+    - cron: '0 18 * * *'
+  # 手动触发仅用于验证/补跑；force=true 可无视 LAST_COMMIT 强制编译。
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略 LAST_COMMIT，强制重新编译当前上游 commit'
+        required: false
+        type: boolean
+        default: false
+
+# 编译很贵，绝不 cancel-in-progress：同一时间只保留一个 run，后续排队。
+concurrency:
+  group: fxfall-zwrt-daily-sg350h
+  cancel-in-progress: false
+
+# contents: write -> 创建 Release / 上传资产
+# actions:  write -> 读写仓库变量 LAST_COMMIT
+permissions:
+  contents: write
+  actions: write
+
+# 不要改成 TARGET / SUBTARGET：OpenWrt 的 make 子进程会继承 workflow env，
+# 大写 TARGET 会覆盖 libffi 等包的 tdep 目录名，导致诡异的编译失败。
+env:
+  UPSTREAM_REPO: fxfall/ZWRT
+  UPSTREAM_REF: master
+  ZWRT_TARGET: zte
+  ZWRT_SUBTARGET: zx279133
+  DEVICE: star_sg350h
+
+jobs:
+  check:
+    name: 检查上游 commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.upstream.outputs.sha }}
+      short: ${{ steps.upstream.outputs.short }}
+      skip: ${{ steps.upstream.outputs.skip }}
+    steps:
+      - name: 对比上游 HEAD 与 LAST_COMMIT
+        id: upstream
+        env:
+          LAST_COMMIT: ${{ vars.LAST_COMMIT }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+
+          SHA_LINE="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/heads/${UPSTREAM_REF}")"
+          SHA="${SHA_LINE%%[[:space:]]*}"
+          [ -n "${SHA}" ] || {
+            echo "::error::无法获取 ${UPSTREAM_REPO}@${UPSTREAM_REF} 的 HEAD"
+            exit 1
+          }
+
+          SKIP=false
+          if [ "${SHA}" = "${LAST_COMMIT}" ]; then
+            if [ "${FORCE:-false}" = "true" ]; then
+              echo "::notice::commit 与 LAST_COMMIT 相同，但 force=true，继续编译"
+            else
+              SKIP=true
+              echo "::notice::上游 commit ${SHA:0:12} 与 LAST_COMMIT 一致，跳过本次编译"
+            fi
+          fi
+
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 更新检查"
+            echo ""
+            echo "- 上游：\`${UPSTREAM_REPO}@${UPSTREAM_REF}\`"
+            echo "- 上游 HEAD：\`${SHA}\`"
+            echo "- LAST_COMMIT：\`${LAST_COMMIT:-（未设置）}\`"
+            echo "- 本次是否编译：**$([ "${SKIP}" = true ] && echo 跳过 || echo 编译)**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: 编译并发布 SG350H
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout 上游源码（pin 到 check 时的 SHA）
+        uses: actions/checkout@v4
+        with:
+          repository: fxfall/ZWRT
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 释放磁盘空间
+        run: |
+          echo "=== before ==="; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/local/lib/node_modules /opt/az /opt/microsoft || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* || true
+          echo "=== after ==="; df -h /
+
+      # 依赖清单来自 fxfall/ZWRT README 的「编译指南」，按 Ubuntu 24.04 包名微调
+      # （gnutls-dev -> libgnutls28-dev；mkisofs -> xorriso；去掉虚拟包 libz-dev）。
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl \
+            device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib gperf haveged help2man intltool \
+            lib32gcc-s1 lib32stdc++6 libc6-dev-i386 libelf-dev libglib2.0-dev \
+            libgmp3-dev libgnutls28-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev lld llvm lrzsz ninja-build p7zip patch pkgconf \
+            python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip upx-ucl wget xorriso xxd zlib1g-dev zstd file \
+            bzip2 xz-utils
+          ccache --version | head -1
+
+      # 拆成 restore + save：自动 post-save 在后续步骤失败时会被 skipped，
+      # 显式 save 带 if: always() 才能把已经编出来的 .o 存下来。
+      - name: 恢复 ccache 缓存
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          # OpenWrt 的 rules.mk 强制 CCACHE_DIR=$(TOPDIR)/.ccache，
+          # 不是 ccache 默认的 ~/.cache/ccache，路径写错缓存永远是空的。
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-zte-zx279133-${{ needs.check.outputs.sha }}
+          restore-keys: |
+            ccache-zte-zx279133-
+            ccache-
+
+      - name: 配置 ccache 上限
+        run: |
+          # 必须在 restore 之后：ccache.conf 在 .ccache 里，会被恢复的旧文件覆盖。
+          mkdir -p .ccache
+          CCACHE_DIR="$PWD/.ccache" ccache --max-size=5G
+          CCACHE_DIR="$PWD/.ccache" ccache --show-config | grep -E 'max_size|cache_dir' || true
+
+      - name: 拉取并安装 feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成 .config（仅 SG350H + SDK + ImageBuilder）
+        env:
+          DEVICE: ${{ env.DEVICE }}
+        run: |
+          set -euo pipefail
+          cat > .config <<EOF
+          CONFIG_TARGET_${ZWRT_TARGET}=y
+          CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}=y
+          CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${DEVICE}=y
+          CONFIG_SDK=y
+          CONFIG_IB=y
+          # DEVEL 关闭时 CCACHE 符号不可见，make defconfig 会静默删掉它，
+          # 导致 .ccache 一直为空、缓存全程空跑。
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          EOF
+
+          make defconfig
+          echo "=== 关键配置 ==="
+          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_" .config || true
+
+          # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
+          for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
+            grep -qx "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃"
+              exit 1
+            }
+          done
+
+      - name: 下载源码包
+        run: |
+          # 个别第三方源不稳定，失败不中断，编译阶段会自动重试。
+          make -j"$(nproc)" download || \
+            { echo "::warning::部分源码包下载失败，继续尝试编译"; make -j1 V=s download || true; }
+
+      # 并行优先 + 失败目标定点串行重编 + 串行兜底，用来抗 OpenWrt 常见的
+      # 未声明依赖竞态（ccache/libffi/lzo 等）。
+      - name: 编译（并行优先 · 多轮重试 · 串行兜底）
+        env:
+          PARALLEL_ATTEMPTS: 4
+          SERIAL_ATTEMPTS: 2
+        run: |
+          set -o pipefail
+          : > build.log
+          PAR="${PARALLEL_ATTEMPTS:-4}"
+          SER="${SERIAL_ATTEMPTS:-2}"
+          NPROC="$(nproc)"
+          ROUND=0
+
+          run_make() {
+            ROUND=$((ROUND + 1))
+            echo ">>> [make #${ROUND}] make $*  ($(date -u -d '+8 hours' +%H:%M:%S) CST)"
+            make "$@" 2>&1 | tee -a attempt.log build.log
+          }
+
+          collect_failed() {
+            grep -oE 'ERROR: (package|tools|toolchain)/[^ ]+ failed to build' attempt.log \
+              | awk '{print $2}' | sort -u > failed.txt || true
+          }
+
+          repair_failed() {
+            [ -s failed.txt ] || return 0
+            mapfile -t targets < failed.txt
+            for tgt in "${targets[@]}"; do
+              echo ">>> 定点重编 $tgt （串行 V=s）"
+              case "$tgt" in
+                package/*)
+                  run_make "$tgt/host/compile" -j1 V=s || true
+                  run_make "$tgt/compile" -j1 V=s || true
+                  ;;
+                toolchain/*)
+                  run_make "$tgt/install" -j1 V=s || run_make "$tgt/compile" -j1 V=s || true
+                  ;;
+                *)
+                  run_make "$tgt/compile" -j1 V=s || true
+                  ;;
+              esac
+            done
+          }
+
+          ok=0
+          for i in $(seq 1 "$PAR"); do
+            : > attempt.log
+            echo "================ 并行第 ${i}/${PAR} 轮 ================"
+            if run_make -j"$NPROC"; then ok=1; break; fi
+            collect_failed
+            if [ -s failed.txt ]; then
+              echo "::warning::并行第 ${i} 轮失败：$(tr '\n' ' ' < failed.txt)"
+              repair_failed
+            else
+              echo "::warning::并行第 ${i} 轮失败，未摘到具体包，直接进下一轮"
+            fi
+            sleep 10
+          done
+
+          if [ "$ok" != 1 ]; then
+            for i in $(seq 1 "$SER"); do
+              : > attempt.log
+              echo "================ 串行第 ${i}/${SER} 轮 ================"
+              if run_make -j1 V=s; then ok=1; break; fi
+              sleep 10
+            done
+          fi
+
+          {
+            echo "### 编译结果"
+            echo ""
+            if [ "$ok" = 1 ]; then
+              echo "- 结果：**成功**（make 共调用 ${ROUND} 次）"
+            else
+              echo "- 结果：**失败**（并行 ${PAR} 轮 + 串行 ${SER} 轮全部未通过）"
+            fi
+            echo "- build.log：$(wc -l < build.log) 行"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          [ "$ok" = 1 ] || {
+            echo "::error::并行 ${PAR} 轮（含定点重编）+ 串行 ${SER} 轮均失败"
+            exit 1
+          }
+
+      - name: ccache 命中统计
+        if: always()
+        run: |
+          du -sh .ccache 2>/dev/null || echo "无 .ccache 目录（ccache 可能没生效）"
+          CCACHE_DIR="$PWD/.ccache" ccache --show-config | grep -E 'max_size|cache_dir' || true
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: 保存 ccache 缓存
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+      - name: 收集产物与校验和（不上传 Artifacts，只进 Release）
+        id: collect
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
+          ls -lh "${OUT}" || true
+
+          FIRMWARE=( "${OUT}"/*.bin "${OUT}"/*.itb )
+          SDK=( "${OUT}"/*sdk*.tar.* )
+          IB=( "${OUT}"/*imagebuilder*.tar.* )
+          [ "${#FIRMWARE[@]}" -gt 0 ] || { echo "::error::未找到固件镜像"; exit 1; }
+          [ "${#SDK[@]}" -gt 0 ] || { echo "::error::未找到 SDK 包"; exit 1; }
+          [ "${#IB[@]}" -gt 0 ] || { echo "::error::未找到 ImageBuilder 包"; exit 1; }
+
+          : > SHA256SUMS.txt
+          for f in "${FIRMWARE[@]}" "${SDK[@]}" "${IB[@]}"; do
+            sha256sum "$f" >> SHA256SUMS.txt
+          done
+
+          {
+            echo "### SG350H 固件 / SDK / ImageBuilder"
+            echo ""
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 发布到 Release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ needs.check.outputs.sha }}
+          SHORT_SHA: ${{ needs.check.outputs.short }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
+
+          # tag 按上游 commit 命名，天然唯一；重复跑同一 SHA 时只覆盖资产。
+          TAG="sg350h-${SHORT_SHA}"
+          STAMP="$(date -u -d '+8 hours' +%Y%m%d-%H%M)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          NOTES_FILE="$(mktemp)"
+          cat > "${NOTES_FILE}" <<EOF
+          SG350H (star_sg350h) 固件 + SDK + ImageBuilder
+
+          - 上游：https://github.com/${UPSTREAM_REPO}/commit/${COMMIT_SHA}
+          - 上游 commit：\`${COMMIT_SHA}\`
+          - 构建时间（东八区）：${STAMP}
+          - Workflow run：#${RUN_NUMBER}
+
+          校验和见 SHA256SUMS.txt。
+          EOF
+
+          # --repo 必须显式给：当前工作目录是上游源码的 git 仓库，
+          # 不指定的话 gh 会把 Release 发到 fxfall/ZWRT（我们没有写权限）。
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "release ${TAG} 已存在，更新资产"
+          else
+            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --title "SG350H ${STAMP} (${SHORT_SHA})" \
+              --notes-file "${NOTES_FILE}"
+          fi
+
+          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" --clobber \
+            "${OUT}"/*.bin \
+            "${OUT}"/*.itb \
+            "${OUT}"/*sdk*.tar.* \
+            "${OUT}"/*imagebuilder*.tar.* \
+            SHA256SUMS.txt
+
+          echo "### Release" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      # 只在上一步（发布）成功后执行：发布失败就保留旧 LAST_COMMIT，下次继续重试。
+      - name: 写回 LAST_COMMIT
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          API="repos/${GITHUB_REPOSITORY}/actions/variables/LAST_COMMIT"
+          if gh api "${API}" >/dev/null 2>&1; then
+            gh api -X PATCH "${API}" -f name=LAST_COMMIT -f value="${SHA}" >/dev/null
+            echo "LAST_COMMIT 已更新为 ${SHA}"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/variables" \
+              -f name=LAST_COMMIT -f value="${SHA}" >/dev/null
+            echo "LAST_COMMIT 已创建为 ${SHA}"
+          fi
+
+      - name: 失败摘要（不上传 Artifacts）
+        if: failure()
+        run: |
+          {
+            echo "### 失败日志尾部"
+            echo ""
+            echo '```'
+            tail -n 80 build.log 2>/dev/null || echo "(无 build.log)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
