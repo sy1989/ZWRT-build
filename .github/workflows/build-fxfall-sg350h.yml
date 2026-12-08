@@ -4,9 +4,12 @@
 # 直接发布到本仓库的 Release，不写 Artifacts。
 #
 # 流程：
-#   1) 用 git ls-remote 读上游 master 的 HEAD，与本仓库变量 LAST_COMMIT 比较；
-#      相同则整条 build job 跳过（连源码都不拉）。
-#   2) 不同则按该 SHA .pin 住版本 checkout 上游，避免 check 与 build 之间上游又更新。
+#   1) 计算本次 Release tag：默认东八区当天日期 YY.MM.DD（如 26.12.08），
+#      手动触发时可自定义。用 git ls-remote 读上游 master 的 HEAD：
+#        - tag 已存在          -> 跳过（即使上游有新 commit，当天也只构建一次）
+#        - commit == LAST_COMMIT -> 跳过（force=true 可绕过这一条）
+#      两种情况都整条 build job 不启动（连源码都不拉）。
+#   2) 需要编译时按该 SHA pin 住版本 checkout 上游，避免 check 与 build 之间上游又更新。
 #   3) 编译完成后把 *.bin/*.itb/*sdk*/*imagebuilder*/SHA256SUMS.txt 挂到 Release。
 #   4) 发布成功后才把该 SHA 写回 LAST_COMMIT；发布失败则不写，下次会重试。
 #
@@ -29,11 +32,16 @@ on:
   # GitHub cron 用 UTC；18:00 UTC = 次日 02:00 东八区。
   schedule:
     - cron: '0 18 * * *'
-  # 手动触发仅用于验证/补跑；force=true 可无视 LAST_COMMIT 强制编译。
+  # 手动触发仅用于验证/补跑。
   workflow_dispatch:
     inputs:
+      tag:
+        description: 'Release tag，留空则用东八区当天日期（YY.MM.DD，如 26.12.08）；tag 已存在则跳过'
+        required: false
+        type: string
+        default: ''
       force:
-        description: '忽略 LAST_COMMIT，强制重新编译当前上游 commit'
+        description: '忽略 LAST_COMMIT 强制编译（tag 已存在时仍然跳过，想重编请换一个 tag）'
         required: false
         type: boolean
         default: false
@@ -59,18 +67,21 @@ env:
 
 jobs:
   check:
-    name: 检查上游 commit
+    name: 检查 tag 与上游 commit
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.upstream.outputs.sha }}
       short: ${{ steps.upstream.outputs.short }}
+      tag: ${{ steps.upstream.outputs.tag }}
       skip: ${{ steps.upstream.outputs.skip }}
     steps:
-      - name: 对比上游 HEAD 与 LAST_COMMIT
+      - name: 对比 tag、上游 HEAD 与 LAST_COMMIT
         id: upstream
         env:
+          GH_TOKEN: ${{ github.token }}
           LAST_COMMIT: ${{ vars.LAST_COMMIT }}
+          INPUT_TAG: ${{ inputs.tag }}
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
@@ -82,18 +93,53 @@ jobs:
             exit 1
           }
 
+          # tag：手动触发可指定；否则用东八区当天日期 YY.MM.DD（如 26.12.08）
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG}" ]; then
+            TAG="$(date -u -d '+8 hours' +%y.%m.%d)"
+          fi
+          case "${TAG}" in
+            *[!A-Za-z0-9._-]*)
+              echo "::error::tag 只允许字母、数字、点、下划线和连字符：${TAG}"
+              exit 1
+              ;;
+          esac
+
+          # 先查 tag：已存在就跳过，保证同一天只构建一次。
+          TAG_EXISTS=false
+          TAG_API="repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}"
+          if gh api "${TAG_API}" >/dev/null 2>&1; then
+            TAG_EXISTS=true
+          else
+            ERR="$(gh api "${TAG_API}" 2>&1 || true)"
+            case "${ERR}" in
+              *"HTTP 404"*) TAG_EXISTS=false ;;
+              *)
+                echo "::error::检查 tag ${TAG} 失败：${ERR}"
+                exit 1
+                ;;
+            esac
+          fi
+
           SKIP=false
-          if [ "${SHA}" = "${LAST_COMMIT}" ]; then
+          REASON=""
+          if [ "${TAG_EXISTS}" = "true" ]; then
+            SKIP=true
+            REASON="tag ${TAG} 已存在"
+            echo "::notice::tag ${TAG} 已存在，跳过本次编译"
+          elif [ "${SHA}" = "${LAST_COMMIT}" ]; then
             if [ "${FORCE:-false}" = "true" ]; then
               echo "::notice::commit 与 LAST_COMMIT 相同，但 force=true，继续编译"
             else
               SKIP=true
+              REASON="上游 commit ${SHA:0:12} 未变化"
               echo "::notice::上游 commit ${SHA:0:12} 与 LAST_COMMIT 一致，跳过本次编译"
             fi
           fi
 
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "short=${SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
 
           {
@@ -102,6 +148,10 @@ jobs:
             echo "- 上游：\`${UPSTREAM_REPO}@${UPSTREAM_REF}\`"
             echo "- 上游 HEAD：\`${SHA}\`"
             echo "- LAST_COMMIT：\`${LAST_COMMIT:-（未设置）}\`"
+            echo "- Release tag：\`${TAG}\`（$([ "${TAG_EXISTS}" = true ] && echo 已存在 || echo 不存在)）"
+            if [ -n "${REASON}" ]; then
+              echo "- 跳过原因：${REASON}"
+            fi
             echo "- 本次是否编译：**$([ "${SKIP}" = true ] && echo 跳过 || echo 编译)**"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -344,6 +394,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
           COMMIT_SHA: ${{ needs.check.outputs.sha }}
           SHORT_SHA: ${{ needs.check.outputs.short }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -352,15 +403,14 @@ jobs:
           shopt -s nullglob
           OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
 
-          # tag 按上游 commit 命名，天然唯一；重复跑同一 SHA 时只覆盖资产。
-          TAG="sg350h-${SHORT_SHA}"
+          # tag 已在 check job 确定（默认东八区当天 YY.MM.DD，手动可指定）。
           STAMP="$(date -u -d '+8 hours' +%Y%m%d-%H%M)"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
           NOTES_FILE="$(mktemp)"
           cat > "${NOTES_FILE}" <<EOF
           SG350H (star_sg350h) 固件 + SDK + ImageBuilder
 
+          - Release tag：${TAG}
           - 上游：https://github.com/${UPSTREAM_REPO}/commit/${COMMIT_SHA}
           - 上游 commit：\`${COMMIT_SHA}\`
           - 构建时间（东八区）：${STAMP}
@@ -375,7 +425,7 @@ jobs:
             echo "release ${TAG} 已存在，更新资产"
           else
             gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-              --title "SG350H ${STAMP} (${SHORT_SHA})" \
+              --title "SG350H ${TAG} (${SHORT_SHA})" \
               --notes-file "${NOTES_FILE}"
           fi
 
