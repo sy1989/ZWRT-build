@@ -4,8 +4,9 @@
 # 直接发布到本仓库的 Release，不写 Artifacts。
 #
 # 流程：
-#   1) 计算本次 Release tag：默认东八区当天日期 YY.MM.DD（如 26.12.08），
-#      手动触发时可自定义。用 git ls-remote 读上游 master 的 HEAD：
+#   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
+#      （例如 12 月 9 日凌晨构建 -> 26.12.08），手动触发时可自定义。
+#      用 git ls-remote 读上游 master 的 HEAD：
 #        - tag 已存在          -> 跳过（即使上游有新 commit，当天也只构建一次）
 #        - commit == LAST_COMMIT -> 跳过（force=true 可绕过这一条）
 #      两种情况都整条 build job 不启动（连源码都不拉）。
@@ -36,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag，留空则用东八区当天日期（YY.MM.DD，如 26.12.08）；tag 已存在则跳过'
+        description: 'Release tag，留空则用东八区前一天的日期（YY.MM.DD，如 26.12.08）；tag 已存在则跳过'
         required: false
         type: string
         default: ''
@@ -93,10 +94,11 @@ jobs:
             exit 1
           }
 
-          # tag：手动触发可指定；否则用东八区当天日期 YY.MM.DD（如 26.12.08）
+          # tag：手动触发可指定；否则用东八区「前一天」的日期 YY.MM.DD
+          # （12 月 9 日凌晨 02:00 构建 -> 26.12.08）
           TAG="${INPUT_TAG:-}"
           if [ -z "${TAG}" ]; then
-            TAG="$(date -u -d '+8 hours' +%y.%m.%d)"
+            TAG="$(date -u -d '+8 hours -1 day' +%y.%m.%d)"
           fi
           case "${TAG}" in
             *[!A-Za-z0-9._-]*)
@@ -403,7 +405,7 @@ jobs:
           shopt -s nullglob
           OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
 
-          # tag 已在 check job 确定（默认东八区当天 YY.MM.DD，手动可指定）。
+          # tag 已在 check job 确定（默认东八区前一天 YY.MM.DD，手动可指定）。
           STAMP="$(date -u -d '+8 hours' +%Y%m%d-%H%M)"
 
           NOTES_FILE="$(mktemp)"
