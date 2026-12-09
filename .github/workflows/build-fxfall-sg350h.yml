@@ -244,6 +244,18 @@ jobs:
           # 导致 .ccache 一直为空、缓存全程空跑。
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
+          CONFIG_PACKAGE_iperf3=m
+          CONFIG_PACKAGE_miniupnpd-nftables=m
+          CONFIG_PACKAGE_miniupnpd-iptables=n
+          CONFIG_PACKAGE_luci-app-upnp=m
+          CONFIG_PACKAGE_wget-ssl=m
+          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=m
+          CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=m
+          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=m
+          CONFIG_PACKAGE_luci-proto-wireguard=m
+          CONFIG_PACKAGE_qrencode=m
+          CONFIG_PACKAGE_xray-core=m
+          CONFIG_PACKAGE_logrotate=m
           EOF
 
           make defconfig
