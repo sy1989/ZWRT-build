@@ -250,8 +250,12 @@ jobs:
           CONFIG_PACKAGE_luci-app-upnp=m
           CONFIG_PACKAGE_wget-ssl=m
           CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=m
+          CONFIG_PACKAGE_luci-app-zte-iptv=m
           CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=m
+          CONFIG_PACKAGE_smartdns=m
           CONFIG_PACKAGE_luci-i18n-wol-zh-cn=m
+          CONFIG_PACKAGE_luci-app-ttyd=m
+          CONFIG_PACKAGE_ttyd=m
           CONFIG_PACKAGE_luci-proto-wireguard=m
           CONFIG_PACKAGE_qrencode=m
           CONFIG_PACKAGE_xray-core=m
