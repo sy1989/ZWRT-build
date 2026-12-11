@@ -30,7 +30,7 @@
 name: Daily Build fxfall/ZWRT (SG350H)
 
 on:
-  # GitHub cron 用 UTC+8；
+  # GitHub cron 用 UTC+8 6:17；
   schedule:
     - cron: '17 6 * * *'
       timezone: "Asia/Shanghai"
