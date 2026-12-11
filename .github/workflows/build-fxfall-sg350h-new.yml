@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 每天（东八区 02:00）拉取 fxfall/ZWRT 最新 commit，编译 SG350H 固件 + SDK + ImageBuilder，
+# 每天（东八区 02:00）拉取 fxfall/ZWRT next 分支最新 commit，编译 SG350H 固件 + SDK + ImageBuilder，
 # 直接发布到本仓库的 Release，不写 Artifacts。
 #
 # 流程：
 #   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
 #      （例如 12 月 9 日凌晨构建 -> 26.12.08），手动触发时可自定义。
-#      用 git ls-remote 读上游 master 的 HEAD：
+#      用 git ls-remote 读上游 next 分支的 HEAD：
 #        - tag 已存在          -> 跳过（即使上游有新 commit，当天也只构建一次）
 #        - commit == LAST_COMMIT -> 跳过（force=true 可绕过这一条）
 #      两种情况都整条 build job 不启动（连源码都不拉）。
@@ -62,7 +62,7 @@ permissions:
 # 大写 TARGET 会覆盖 libffi 等包的 tdep 目录名，导致诡异的编译失败。
 env:
   UPSTREAM_REPO: fxfall/ZWRT
-  UPSTREAM_REF: master
+  UPSTREAM_REF: next
   ZWRT_TARGET: zte
   ZWRT_SUBTARGET: zx279133
   DEVICE: star_sg350h
