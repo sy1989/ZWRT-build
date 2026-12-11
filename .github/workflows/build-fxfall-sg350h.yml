@@ -263,6 +263,7 @@ jobs:
           CONFIG_PACKAGE_ttyd=m
           CONFIG_PACKAGE_luci-app-wol=m
           CONFIG_PACKAGE_etherwake=m
+          CONFIG_PACKAGE_ethtool=m
           CONFIG_PACKAGE_luci-app-ddns=m
           CONFIG_PACKAGE_ddns-scripts=m
           CONFIG_PACKAGE_luci-proto-wireguard=m
