@@ -263,6 +263,8 @@ jobs:
           CONFIG_PACKAGE_luci-app-wol=m
           CONFIG_PACKAGE_etherwake=m
           CONFIG_PACKAGE_ethtool=m
+          # 调试工具：mdio-tools（PHY/SerDes 寄存器读写）
+          CONFIG_PACKAGE_mdio-tools=y
           CONFIG_PACKAGE_luci-app-ddns=m
           CONFIG_PACKAGE_ddns-scripts=m
           CONFIG_PACKAGE_ddns-scripts-cloudflare=m
@@ -273,13 +275,38 @@ jobs:
           EOF
 
           make defconfig
+
+          # 调试工具 devmem：/dev/mem 默认被 IO_STRICT_DEVMEM 挡掉（驱动 ioremap 过的
+          # 区域 open 直接 ENXIO）。KERNEL_* 必须在 defconfig 之后追加：
+          # include/kernel-defaults.mk 会剥掉 KERNEL_ 前缀注入内核配置；
+          # 反过来先写再 defconfig 会被清掉。
+          cat >> .config <<'EOF'
+          CONFIG_KERNEL_DEVMEM=y
+          # CONFIG_KERNEL_STRICT_DEVMEM is not set
+          # CONFIG_KERNEL_IO_STRICT_DEVMEM is not set
+          EOF
+
           echo "=== 关键配置 ==="
-          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_" .config || true
+          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_" .config || true
 
           # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
           for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
-            grep -qx "${sym}" .config || {
+            grep -qxF "${sym}" .config || {
               echo "::error::${sym} 被 make defconfig 丢弃"
+              exit 1
+            }
+          done
+
+          # 调试工具护栏：缺一个就直接失败，避免静默出一个没有 devmem/mdio 的固件。
+          grep -qE '^CONFIG_PACKAGE_mdio-tools=[ym]$' .config || {
+            echo "::error::mdio-tools 未进入 .config"
+            exit 1
+          }
+          for sym in "CONFIG_KERNEL_DEVMEM=y" \
+                     "# CONFIG_KERNEL_STRICT_DEVMEM is not set" \
+                     "# CONFIG_KERNEL_IO_STRICT_DEVMEM is not set"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 未写入 .config"
               exit 1
             }
           done
