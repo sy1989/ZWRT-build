@@ -30,11 +30,6 @@
 name: Daily Build fxfall/ZWRT (SG350H)
 
 on:
-  # GitHub cron 用 UTC+8 6:17；
-  schedule:
-    - cron: '17 6 * * *'
-      timezone: "Asia/Shanghai"
-  # 手动触发仅用于验证/补跑。
   workflow_dispatch:
     inputs:
       tag:
