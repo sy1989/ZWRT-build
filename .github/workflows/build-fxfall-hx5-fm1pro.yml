@@ -7,8 +7,10 @@
 #
 # 与 SG350H workflow 共存但完全隔离：
 #   - 工作流文件：build-fxfall-hx5-fm1pro.yml
-#   - 上游 ref：next（HX5-FM1Pro 使用 next 的 Syzygy prod-single-104 布局模板
-#     和 zx279132-xgpon-onu.dtsi；master 仍是旧的 Scheme A 布局，不适用）
+#   - 上游 ref：next（HX5-FM1Pro 使用 next 的 Device/zte-xgpon-onu-nand-ubi
+#     模板和 zx279132-xgpon-onu.dtsi；master 仍是旧的 Scheme A 布局，不适用）
+#   - 分区：原厂标准布局 mtd7 kernel 40M @0x1700000 + mtd8 ubi 193M @0x3f00000
+#     （没有 bbt_reserved；其余原厂分区保留原名）
 #   - 仓库 Variables：LAST_COMMIT_HX5_FM1PRO（不是 SG350H 用的 LAST_COMMIT）
 #   - ccache key / concurrency group 均带 hx5-fm1pro 后缀
 #
@@ -196,11 +198,13 @@ jobs:
           BOARD_DIR="target/linux/zte/image/boards/community"
           install -D -m644 "zbuild-repo/dts/${DTS_NAME}.dts" "${DTS_DIR}/${DTS_NAME}.dts"
           install -D -m644 "zbuild-repo/boards/${BOARD_MK}" "${BOARD_DIR}/${BOARD_MK}"
-          # 机型模板继承 next 分支的 Syzygy 双 UBI 模板，必须存在
-          grep -q 'define Device/zte-zx279132-onu-syzygy' target/linux/zte/image/pon-onus.mk
+          # 机型模板继承 next 分支的 raw kernel + shared ubi 模板，必须存在
+          grep -q 'define Device/zte-xgpon-onu-nand-ubi' target/linux/zte/image/pon-onus.mk
           grep -q 'define Device/zte_hx5_fm1pro' "${BOARD_DIR}/${BOARD_MK}"
-          grep -q '$(Device/zte-zx279132-onu-syzygy)' "${BOARD_DIR}/${BOARD_MK}"
+          grep -q '$(Device/zte-xgpon-onu-nand-ubi)' "${BOARD_DIR}/${BOARD_MK}"
           grep -q 'DEVICE_DTS := ${DTS_NAME}' "${BOARD_DIR}/${BOARD_MK}"
+          grep -q 'KERNEL_SIZE := 40960k' "${BOARD_DIR}/${BOARD_MK}"
+          grep -q 'fit-64bit' "${BOARD_DIR}/${BOARD_MK}"
           ls -l "${DTS_DIR}/${DTS_NAME}.dts" "${BOARD_DIR}/${BOARD_MK}"
 
       - name: 释放磁盘空间
