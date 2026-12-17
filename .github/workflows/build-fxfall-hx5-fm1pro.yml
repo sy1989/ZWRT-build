@@ -202,7 +202,7 @@ jobs:
           grep -q 'define Device/zte-xgpon-onu-nand-ubi' target/linux/zte/image/pon-onus.mk
           grep -q 'define Device/zte_hx5_fm1pro' "${BOARD_DIR}/${BOARD_MK}"
           grep -q '$(Device/zte-xgpon-onu-nand-ubi)' "${BOARD_DIR}/${BOARD_MK}"
-          grep -q 'DEVICE_DTS := ${DTS_NAME}' "${BOARD_DIR}/${BOARD_MK}"
+          grep -q "DEVICE_DTS := ${DTS_NAME}" "${BOARD_DIR}/${BOARD_MK}"
           grep -q 'KERNEL_SIZE := 40960k' "${BOARD_DIR}/${BOARD_MK}"
           grep -q 'fit-64bit' "${BOARD_DIR}/${BOARD_MK}"
           ls -l "${DTS_DIR}/${DTS_NAME}.dts" "${BOARD_DIR}/${BOARD_MK}"
