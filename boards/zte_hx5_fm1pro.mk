@@ -21,8 +21,10 @@ define Device/zte_hx5_fm1pro
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := ZXHN HX5-FM1Pro
   DEVICE_DTS := zx279132-zte-hx5-fm1pro
+  # FIT config keeps the inherited config-1: BootWeb's o-chain boots the raw
+  # FIT with plain "bootm 0x88000000" (default config), so the OEM
+  # "#conf@132SG" name used by stock bootcmd is not needed.
   # ZX279132 OEM U-Boot reads 2-cell (64-bit) mainline load/entry in FIT.
-  DEVICE_DTS_CONFIG := conf@132SG
   KERNEL_SIZE := 40960k
   KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
