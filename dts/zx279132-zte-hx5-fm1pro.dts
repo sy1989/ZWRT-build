@@ -371,11 +371,12 @@
 };
 
 /*
- * Mainline-style PCIe description, cross-checked against the DTB from the
- * working OpenWrt HX5-FM1Pro image. The four Wi-Fi GPIOs are the piece the
- * bootm handoff was missing: 3V3 was left off and PERST# asserted, so the
- * link stayed in DETECT. Numbers are 16-per-bank linear:
- * gpio54=gpio3.6, gpio35=gpio2.3, gpio48=gpio3.0, gpio25=gpio1.9.
+ * Mainline-style PCIe description, cross-checked against the factory DTB.
+ * The four Wi-Fi GPIOs are the piece the bootm handoff was missing: 3V3 was
+ * left off and PERST# asserted, so the link stayed in DETECT.
+ * Factory DTS uses phandle 0x31 (gpio@10d10100 = gpio4, base 64, 8 lines):
+ * 3V3=gpio69 (gpio4.5), 1V8=gpio70 (gpio4.6), 1V0=gpio71 (gpio4.7),
+ * PERST#=gpio66 (gpio4.2, active low).
  */
 &{/soc} {
 	pcie@1f000000 {
@@ -406,10 +407,11 @@
 				<0 0 0 4 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
 		status = "okay";
 
-		wifi-3v3-gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
-		wifi-1v8-gpios = <&gpio2 3 GPIO_ACTIVE_HIGH>;
-		wifi-1v0-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+		/* Factory DTS: phandle 0x31 = gpio@10d10100 (gpio4, base 64). */
+		wifi-3v3-gpios = <&gpio4 5 GPIO_ACTIVE_HIGH>;
+		wifi-1v8-gpios = <&gpio4 6 GPIO_ACTIVE_HIGH>;
+		wifi-1v0-gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
 
 		pcie@0,0 {
 			device_type = "pci";
