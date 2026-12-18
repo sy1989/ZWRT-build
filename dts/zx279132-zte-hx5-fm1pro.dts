@@ -377,7 +377,7 @@
  * link stayed in DETECT. Numbers are 16-per-bank linear:
  * gpio54=gpio3.6, gpio35=gpio2.3, gpio48=gpio3.0, gpio25=gpio1.9.
  */
-soc {
+&{/soc} {
 	pcie@1f000000 {
 		compatible = "zte,zx279132-pcie";
 		device_type = "pci";

@@ -205,6 +205,10 @@ jobs:
             echo "::warning::未找到 242-pci-zx279133-pcie.patch，243 补丁可能失效"
           install -D -m644 "zbuild-repo/patches/243-pci-zx279132-mainline.patch" \
             "${PATCH_DIR}/243-pci-zx279132-mainline.patch"
+          # FTTR 光猫由上级路由发 LAN DHCP，本机的 dnsmasq LAN DHCP 默认关闭。
+          # uci-defaults 只在首次启动执行一次，不覆盖其它 UCI 默认配置。
+          install -D -m755 "zbuild-repo/files/etc/uci-defaults/99-disable-lan-dhcp" \
+            "files/etc/uci-defaults/99-disable-lan-dhcp"
           # 机型模板继承 next 分支的 raw kernel + shared ubi 模板，必须存在
           grep -q 'define Device/zte-xgpon-onu-nand-ubi' target/linux/zte/image/pon-onus.mk
           grep -q 'define Device/zte_hx5_fm1pro' "${BOARD_DIR}/${BOARD_MK}"
