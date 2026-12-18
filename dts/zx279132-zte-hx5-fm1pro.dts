@@ -341,28 +341,25 @@
 };
 
 /*
- * Use ZWRT's in-tree ZX279132 PCIe support from 242-pci-zx279133-pcie.patch.
- * pcie@15200000/msi0 and pcie@15204000/msi1 are declared in zx279132.dtsi
- * with the full CSR/DBI/config, PHY, clocks, resets and SerDes init data.
- * Keep both ports enabled exactly like the working G7615 V1 DTS
- * (zx279132-zte-g7615.dts, fxfall/ZWRT#256): PCIe0 hosts the MT7916AN DBDC
- * endpoint (14c3:7906, band0+band1) and PCIe1 is kept up as the V1 config
- * does. Do not override these nodes with the mainline-binding experiment.
+ * ZX279132 root ports are handled by the dedicated pcie-zx279132 driver
+ * with the mainline zte,zx279132-pcie binding. Disable the 133-style
+ * RC/MSI nodes inherited from zx279132-xgpon-onu.dtsi so each port binds
+ * to exactly one driver.
  */
 &msi0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &pcie0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &msi1 {
-	status = "okay";
+	status = "disabled";
 };
 
 &pcie1 {
-	status = "okay";
+	status = "disabled";
 };
 
 &msi2 {
@@ -371,6 +368,104 @@
 
 &pcie2 {
 	status = "disabled";
+};
+
+/*
+ * Mainline-style PCIe description, cross-checked against the DTB from the
+ * working OpenWrt HX5-FM1Pro image. The four Wi-Fi GPIOs are the piece the
+ * bootm handoff was missing: 3V3 was left off and PERST# asserted, so the
+ * link stayed in DETECT. Numbers are 16-per-bank linear:
+ * gpio54=gpio3.6, gpio35=gpio2.3, gpio48=gpio3.0, gpio25=gpio1.9.
+ */
+&{/soc} {
+	pcie@1f000000 {
+		compatible = "zte,zx279132-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		zte,port-id = <0>;
+		linux,pci-domain = <0>;
+		max-link-speed = <1>;
+		num-lanes = <1>;
+		dma-coherent;
+		reg = <0x0 0x1f000000 0x0 0x400000>,
+		      <0x0 0x2f800000 0x0 0x10000>,
+		      <0x0 0x15201000 0x0 0x1000>;
+		reg-names = "dbi", "config", "csr";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "aclk";
+		bus-range = <0x0 0xff>;
+		ranges = <0x82000000 0x0 0x20000000 0x0 0x20000000 0x0 0xf000000>;
+		dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+		status = "okay";
+
+		wifi-3v3-gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
+		wifi-1v8-gpios = <&gpio2 3 GPIO_ACTIVE_HIGH>;
+		wifi-1v0-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+
+		pcie@0,0 {
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+
+			wifi@0,0 {
+				compatible = "mediatek,mt76";
+				reg = <0x0 0x0 0x0 0x0 0x0>;
+			};
+		};
+	};
+
+	pcie@1f800000 {
+		compatible = "zte,zx279132-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		zte,port-id = <1>;
+		linux,pci-domain = <1>;
+		max-link-speed = <2>;
+		num-lanes = <1>;
+		dma-coherent;
+		reg = <0x0 0x1f800000 0x0 0x400000>,
+		      <0x0 0x4f800000 0x0 0x10000>,
+		      <0x0 0x15205000 0x0 0x1000>;
+		reg-names = "dbi", "config", "csr";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "aclk";
+		bus-range = <0x0 0xff>;
+		ranges = <0x82000000 0x0 0x40000000 0x0 0x40000000 0x0 0xf000000>;
+		dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 217 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 216 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 215 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 214 IRQ_TYPE_LEVEL_HIGH>;
+		status = "okay";
+
+		pcie@0,0 {
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+
+			wifi@0,0 {
+				compatible = "mediatek,mt76";
+				reg = <0x0 0x0 0x0 0x0 0x0>;
+			};
+		};
+	};
 };
 
 &woe {

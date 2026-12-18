@@ -65,7 +65,7 @@ Applied after 242-pci-zx279133-pcie.patch.
  
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279132.c
-@@ -0,0 +1,1459 @@
+@@ -0,0 +1,1465 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279132 SoC
@@ -1333,7 +1333,13 @@ Applied after 242-pci-zx279133-pcie.patch.
 +	 * mainline exposes only the APP block at 0x15201000. Normalise both
 +	 * to the wrapper base the rest of this driver expects.
 +	 */
-+	if ((pcie->csr_phys & 0xfff) == ZX132_APP_OFFSET &&
++	/*
++	 * mainline APP blocks live at wrapper + 0x1000 (port 0) and
++	 * wrapper + 0x5000 (port 1). Both are 0x1000-sized, so mask
++	 * with 0xffff (not 0xfff, which can never reach 0x1000).
++	 */
++	if (((pcie->csr_phys & 0xffff) == ZX132_APP_OFFSET ||
++	     (pcie->csr_phys & 0xffff) == (ZX132_APP_OFFSET + 0x4000)) &&
 +	    resource_size(res) == 0x1000) {
 +		struct resource wrapper = *res;
 +

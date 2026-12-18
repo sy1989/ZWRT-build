@@ -199,12 +199,12 @@ jobs:
           PATCH_DIR="target/linux/zte/patches-7.3"
           install -D -m644 "zbuild-repo/dts/${DTS_NAME}.dts" "${DTS_DIR}/${DTS_NAME}.dts"
           install -D -m644 "zbuild-repo/boards/${BOARD_MK}" "${BOARD_DIR}/${BOARD_MK}"
-          # HX5-FM1Pro now uses ZWRT's in-tree 242-pci-zx279133-pcie ZX279132
-          # support (pcie@15200000 + msi0), matching the working G7615 V1
-          # configuration. The 243 mainline-binding experiment is intentionally
-          # NOT injected.
+          # Dedicated mainline-binding ZX279132 PCIe driver; must sort after
+          # 242-pci-zx279133-pcie.patch (which it trims) and before 250-*.
           test -f "${PATCH_DIR}/242-pci-zx279133-pcie.patch" || \
-            echo "::warning::未找到 242-pci-zx279133-pcie.patch，ZX279132 PCIe 可能不可用"
+            echo "::warning::未找到 242-pci-zx279133-pcie.patch，243 补丁可能失效"
+          install -D -m644 "zbuild-repo/patches/243-pci-zx279132-mainline.patch" \
+            "${PATCH_DIR}/243-pci-zx279132-mainline.patch"
           # FTTR 光猫由上级路由发 LAN DHCP，本机的 dnsmasq LAN DHCP 默认关闭。
           # uci-defaults 只在首次启动执行一次，不覆盖其它 UCI 默认配置。
           install -D -m755 "zbuild-repo/files/etc/uci-defaults/99-disable-lan-dhcp" \
@@ -329,6 +329,8 @@ jobs:
           CONFIG_KERNEL_DEVMEM=y
           # CONFIG_KERNEL_STRICT_DEVMEM is not set
           # CONFIG_KERNEL_IO_STRICT_DEVMEM is not set
+          # Dedicated ZX279132 PCIe driver added by 243-* patch
+          CONFIG_KERNEL_PCIE_ZX279132=y
           EOF
 
           echo "=== 关键配置 ==="
