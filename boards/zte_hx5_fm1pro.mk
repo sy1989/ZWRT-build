@@ -9,7 +9,7 @@
 #      reclaimed, no bbt_reserved partition on this model).
 #  - Wi-Fi is taken from the firmware DTS extracted from
 #    openwrt-zte-zx279133-zte_g7615-squashfs-sysupgrade.bin:
-#    MT7976CN + MT7916AN on PCIe0/PCIe1 + MSI0/MSI1 + WOE offload,
+#    MT7976DN + MT7916AN on PCIe0/PCIe1 + MSI0/MSI1 + WOE offload,
 #    caldata read from the "wlan" MTD partition.
 #  - 2.5G RTL8221B lan1, 3x 1G lan2..lan4, dual USB 3.0, adaptive multi-BOSA PON.
 #
@@ -21,10 +21,11 @@ define Device/zte_hx5_fm1pro
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := ZXHN HX5-FM1Pro
   DEVICE_DTS := zx279132-zte-hx5-fm1pro
-  # FIT config keeps the inherited config-1: BootWeb's o-chain boots the raw
-  # FIT with plain "bootm 0x88000000" (default config), so the OEM
-  # "#conf@132SG" name used by stock bootcmd is not needed.
+  # Keep the OEM FIT config name conf@132SG (matches the G7615/ZX279132
+  # product FIT layout). It is harmless for our plain "bootm 0x88000000"
+  # path: bootm without a config suffix just uses the FIT default node.
   # ZX279132 OEM U-Boot reads 2-cell (64-bit) mainline load/entry in FIT.
+  DEVICE_DTS_CONFIG := conf@132SG
   KERNEL_SIZE := 40960k
   KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb

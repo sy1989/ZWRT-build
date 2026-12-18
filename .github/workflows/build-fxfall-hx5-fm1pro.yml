@@ -196,8 +196,15 @@ jobs:
           set -euo pipefail
           DTS_DIR="target/linux/zte/files/arch/arm64/boot/dts/zte"
           BOARD_DIR="target/linux/zte/image/boards/community"
+          PATCH_DIR="target/linux/zte/patches-7.3"
           install -D -m644 "zbuild-repo/dts/${DTS_NAME}.dts" "${DTS_DIR}/${DTS_NAME}.dts"
           install -D -m644 "zbuild-repo/boards/${BOARD_MK}" "${BOARD_DIR}/${BOARD_MK}"
+          # Dedicated mainline-binding ZX279132 PCIe driver; must sort after
+          # 242-pci-zx279133-pcie.patch (which it trims) and before 250-*.
+          test -f "${PATCH_DIR}/242-pci-zx279133-pcie.patch" || \
+            echo "::warning::未找到 242-pci-zx279133-pcie.patch，243 补丁可能失效"
+          install -D -m644 "zbuild-repo/patches/243-pci-zx279132-mainline.patch" \
+            "${PATCH_DIR}/243-pci-zx279132-mainline.patch"
           # 机型模板继承 next 分支的 raw kernel + shared ubi 模板，必须存在
           grep -q 'define Device/zte-xgpon-onu-nand-ubi' target/linux/zte/image/pon-onus.mk
           grep -q 'define Device/zte_hx5_fm1pro' "${BOARD_DIR}/${BOARD_MK}"
@@ -318,6 +325,8 @@ jobs:
           CONFIG_KERNEL_DEVMEM=y
           # CONFIG_KERNEL_STRICT_DEVMEM is not set
           # CONFIG_KERNEL_IO_STRICT_DEVMEM is not set
+          # Dedicated ZX279132 PCIe driver added by 243-* patch
+          CONFIG_KERNEL_PCIE_ZX279132=y
           EOF
 
           echo "=== 关键配置 ==="

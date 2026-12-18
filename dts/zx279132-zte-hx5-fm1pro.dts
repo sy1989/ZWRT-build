@@ -29,7 +29,7 @@
  *              NOTE: pins 52..57 (p3-9..p3-14, gpio3.4..9) carry &spifc SPI-NAND
  *              CLK/CS/SIO0..3 and are marked valid=0 in OEM SPI-NAND GpioInfoTbl;
  *              never bind parallel-NAND template GPIOs 52..54 on G7615/HX5.
- *  - Wi-Fi:    MediaTek MT7976CN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (Gen1,
+ *  - Wi-Fi:    MediaTek MT7976DN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (Gen1,
  *              14c3:790a) + PCIe1 (Gen2, 14c3:7906) with 0-CPU WOE hardware offload
  *  - Ethernet: 1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 -> XMAC1/XPCS1/Uni-SerDes Lane 1 -> lan1;
  *              hardware reset on gpio2.4 is released high by U-Boot and intentionally
@@ -68,6 +68,19 @@
 	};
 
 	reserved-memory {
+		/*
+		 * 32 MiB at 0x91000000 for NPPT "se-ddr" (BTTL SEC data-plane).
+		 * Present on the working OEM firmware (fw_g7615.dts: buffer@91000000,
+		 * referenced as the 4th nppt memory-region named "se-ddr"). The
+		 * upstream next zx279132-xgpon-onu.dtsi only declares bmu/se-hash/idm;
+		 * add se-ddr here so &nppt below matches the shipped layout.
+		 * Range 0x91000000..0x93000000 abuts woe_ddr_reserved, no overlap.
+		 */
+		se_ddr_reserved: buffer@91000000 {
+			reg = <0x0 0x91000000 0x0 0x02000000>;
+			no-map;
+		};
+
 		/*
 		 * Carve out 32 MiB at 0x93000000 for Wi-Fi WOE offload (woe@19200000).
 		 */
@@ -226,6 +239,10 @@
 &nppt {
 	label = "lan1";
 	phy-handle = <&rtl8221b>;
+	/* Match working OEM firmware: bmu, se-hash, idm + se-ddr. */
+	memory-region = <&bmu_reserved>, <&se_hash_reserved>,
+			<&idm_reserved>, <&se_ddr_reserved>;
+	memory-region-names = "bmu", "se-hash", "idm", "se-ddr";
 };
 
 &direct_ge_ports {
@@ -323,20 +340,26 @@
 	};
 };
 
+/*
+ * ZX279132 root ports are handled by the dedicated pcie-zx279132 driver
+ * with the mainline zte,zx279132-pcie binding. Disable the 133-style
+ * RC/MSI nodes inherited from zx279132-xgpon-onu.dtsi so each port binds
+ * to exactly one driver.
+ */
 &msi0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &pcie0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &msi1 {
-	status = "okay";
+	status = "disabled";
 };
 
 &pcie1 {
-	status = "okay";
+	status = "disabled";
 };
 
 &msi2 {
@@ -345,6 +368,104 @@
 
 &pcie2 {
 	status = "disabled";
+};
+
+/*
+ * Mainline-style PCIe description, cross-checked against the DTB from the
+ * working OpenWrt HX5-FM1Pro image. The four Wi-Fi GPIOs are the piece the
+ * bootm handoff was missing: 3V3 was left off and PERST# asserted, so the
+ * link stayed in DETECT. Numbers are 16-per-bank linear:
+ * gpio54=gpio3.6, gpio35=gpio2.3, gpio48=gpio3.0, gpio25=gpio1.9.
+ */
+soc {
+	pcie@1f000000 {
+		compatible = "zte,zx279132-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		zte,port-id = <0>;
+		linux,pci-domain = <0>;
+		max-link-speed = <1>;
+		num-lanes = <1>;
+		dma-coherent;
+		reg = <0x0 0x1f000000 0x0 0x400000>,
+		      <0x0 0x2f800000 0x0 0x10000>,
+		      <0x0 0x15201000 0x0 0x1000>;
+		reg-names = "dbi", "config", "csr";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "aclk";
+		bus-range = <0x0 0xff>;
+		ranges = <0x82000000 0x0 0x20000000 0x0 0x20000000 0x0 0xf000000>;
+		dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+		status = "okay";
+
+		wifi-3v3-gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
+		wifi-1v8-gpios = <&gpio2 3 GPIO_ACTIVE_HIGH>;
+		wifi-1v0-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+
+		pcie@0,0 {
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+
+			wifi@0,0 {
+				compatible = "mediatek,mt76";
+				reg = <0x0 0x0 0x0 0x0 0x0>;
+			};
+		};
+	};
+
+	pcie@1f800000 {
+		compatible = "zte,zx279132-pcie";
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		zte,port-id = <1>;
+		linux,pci-domain = <1>;
+		max-link-speed = <2>;
+		num-lanes = <1>;
+		dma-coherent;
+		reg = <0x0 0x1f800000 0x0 0x400000>,
+		      <0x0 0x4f800000 0x0 0x10000>,
+		      <0x0 0x15205000 0x0 0x1000>;
+		reg-names = "dbi", "config", "csr";
+		clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
+			 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
+		clock-names = "pclk", "aclk";
+		bus-range = <0x0 0xff>;
+		ranges = <0x82000000 0x0 0x40000000 0x0 0x40000000 0x0 0xf000000>;
+		dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x40000000>;
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &gic 0 0 GIC_SPI 217 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &gic 0 0 GIC_SPI 216 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &gic 0 0 GIC_SPI 215 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &gic 0 0 GIC_SPI 214 IRQ_TYPE_LEVEL_HIGH>;
+		status = "okay";
+
+		pcie@0,0 {
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+
+			wifi@0,0 {
+				compatible = "mediatek,mt76";
+				reg = <0x0 0x0 0x0 0x0 0x0>;
+			};
+		};
+	};
 };
 
 &woe {
