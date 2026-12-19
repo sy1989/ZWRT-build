@@ -266,6 +266,15 @@ jobs:
           CONFIG_PACKAGE_ethtool=m
           # 调试工具：mdio-tools（PHY/SerDes 寄存器读写）
           CONFIG_PACKAGE_mdio-tools=y
+          # 多机型 + PER_DEVICE_ROOTFS 下基础 rootfs 不再并入设备包：
+          # 默认 luci 会拉入 fw3 的 firewall 和默认变体 ip-tiny，而设备包
+          # （ZTE_ONU_COMMON_PACKAGES）固定使用 firewall4 / ip-full，分阶段
+          # apk 安装时两组互斥包同时出现在 world 里就会 unable to select。
+          # 把基础 rootfs 也钉到设备包同一套实现。
+          # CONFIG_PACKAGE_firewall is not set
+          CONFIG_PACKAGE_firewall4=y
+          # CONFIG_PACKAGE_ip-tiny is not set
+          CONFIG_PACKAGE_ip-full=y
           CONFIG_PACKAGE_luci-app-ddns=m
           CONFIG_PACKAGE_ddns-scripts=m
           CONFIG_PACKAGE_ddns-scripts-cloudflare=m
@@ -321,6 +330,22 @@ jobs:
               exit 1
             }
           done
+
+          # 基础包护栏：必须与设备包一致使用 firewall4 / ip-full，
+          # 否则 per-device rootfs 两阶段 apk 安装会报 firewall/firewall4、
+          # ip-tiny/ip-full 互斥冲突。
+          for sym in "CONFIG_PACKAGE_firewall4=y" "CONFIG_PACKAGE_ip-full=y"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃（会与设备包冲突）"
+              grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
+              exit 1
+            }
+          done
+          if grep -qE '^CONFIG_PACKAGE_(firewall|ip-tiny)=[ym]$' .config; then
+            echo "::error::.config 仍启用 firewall(fw3) 或 ip-tiny，与设备包 firewall4/ip-full 冲突"
+            grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
+            exit 1
+          fi
 
           # 调试工具护栏：缺一个就直接失败，避免静默出一个没有 devmem/mdio 的固件。
           grep -qE '^CONFIG_PACKAGE_mdio-tools=[ym]$' .config || {
