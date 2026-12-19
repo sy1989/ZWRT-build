@@ -33,14 +33,12 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: '机型：zte_g7615（ZX279132，真实 G7615 原版，推荐）/ zte_g7615v2、zte_g7615av5（这俩是 ZX279133，非原版 CPU）'
+        description: '机型：zte_g7615（ZX279132，G7615 原版）'
         required: false
         type: choice
         default: 'zte_g7615'
         options:
           - zte_g7615
-          - zte_g7615v2
-          - zte_g7615av5
       tag:
         description: 'Release tag，留空则用东八区前一天的日期（YY.MM.DD，如 26.12.08）；tag 已存在则跳过'
         required: false
