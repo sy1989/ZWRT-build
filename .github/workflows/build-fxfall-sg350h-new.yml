@@ -161,6 +161,16 @@ jobs:
     if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # 参考 fxfall/ZWRT#269 的 ccache 避坑项：
+      # GitHub Actions 每次都是干净 runner，交叉工具链会重新编译，gcc 二进制的
+      # 时间戳每次都变。ccache 默认 compiler_check=mtime 会因此判定编译器不一致
+      # 而全部失效；改成按内容哈希检查才能跨 run 命中。
+      CCACHE_COMPILERCHECK: content
+      # __FILE__、locale、时间宏不应导致不同 run 之间缓存失配。
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      # 单个缓存条目上限 4G，给仓库 10G 总额留出余量（旧条目由 LRU 回收）。
+      CCACHE_MAXSIZE: 4G
 
     steps:
       - name: Checkout 上游源码（pin 到 check 时的 SHA）
@@ -210,8 +220,13 @@ jobs:
           # OpenWrt 的 rules.mk 强制 CCACHE_DIR=$(TOPDIR)/.ccache，
           # 不是 ccache 默认的 ~/.cache/ccache，路径写错缓存永远是空的。
           path: ${{ github.workspace }}/.ccache
-          key: ccache-zte-zx279133-${{ needs.check.outputs.sha }}
+          # key 带 run_id：GitHub 缓存条目不可变，若只按 SHA 命名，同 SHA 重跑
+          # 命中旧条目后会跳过 save，后续新编出的对象就存不进去（失败后补跑尤其明显）。
+          # 参考 fxfall/ZWRT#269：每次 run 写一个新条目，保存前先由 restore-keys
+          # 恢复最近一次同机型缓存，实现增量累积。
+          key: ccache-zte-zx279133-${{ needs.check.outputs.sha }}-${{ github.run_id }}
           restore-keys: |
+            ccache-zte-zx279133-${{ needs.check.outputs.sha }}-
             ccache-zte-zx279133-
             ccache-
 
@@ -219,7 +234,7 @@ jobs:
         run: |
           # 必须在 restore 之后：ccache.conf 在 .ccache 里，会被恢复的旧文件覆盖。
           mkdir -p .ccache
-          CCACHE_DIR="$PWD/.ccache" ccache --max-size=5G
+          CCACHE_DIR="$PWD/.ccache" ccache --max-size="${CCACHE_MAXSIZE:-4G}"
           CCACHE_DIR="$PWD/.ccache" ccache --show-config | grep -E 'max_size|cache_dir' || true
 
       - name: 拉取并安装 feeds
