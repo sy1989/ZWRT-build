@@ -145,22 +145,32 @@
 			function = "lan1";
 		};
 
+		/*
+		 * GPIO 69/70/71 (p4-5/p4-6/p4-7) are the WiFi 3V3/1V8/1V0 rail
+		 * enables on this board (factory kernel vid=155 table raises
+		 * 69/70/71/54 via zte_gpio_init; factory DTB pcie@15200000 maps
+		 * wifi-3v3/1v8/1v0 = 69/70/71). They are hogged high below at
+		 * gpiochip-registration time, so the LED nodes are disabled.
+		 */
 		led-lan2 {
 			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = "lan2";
+			status = "disabled";
 		};
 
 		led-lan3 {
 			gpios = <&gpio4 6 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = "lan3";
+			status = "disabled";
 		};
 
 		led-lan4 {
 			gpios = <&gpio4 7 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = "lan4";
+			status = "disabled";
 		};
 
 		led-usb {
@@ -408,16 +418,23 @@
 		status = "okay";
 
 		/*
-		 * WiFi rails from the OpenWrt 132 snapshot DTS for this exact
-		 * board (zte,hx5-fm1pro / zx279132). The snapshot's single gpio
-		 * controller numbers pins linearly: 54/35/48 = gpio3.6/gpio2.3/
-		 * gpio3.0, reset 25 = gpio1.9 (active low). GPIO 69/70/71 are
-		 * LAN2/3/4 LEDs on this board, not WiFi supplies.
+		 * WiFi power sequencing, matching the factory firmware:
+		 * - GPIO 69/70/71 (gpio4.5/6/7) = WiFi 3V3/1V8/1V0 rail enables;
+		 *   factory kernel (vid=155) raises them via its early zte_gpio_init
+		 *   table ("output gpio:69/70/71/54, value=1") BEFORE the PCIe
+		 *   driver probes. Replicated here as gpio-hogs on the gpio
+		 *   controllers (hogged below), which run at gpiochip
+		 *   registration, likewise before any PCIe probe.
+		 * - GPIO 66 (gpio4.2, active low) is PERST#, released here by the
+		 *   pcie driver once the rails have settled.
+		 * - GPIO 35/54 (WIFI_1V / WIFI_1DOT8V in the U-Boot vid=155 table)
+		 *   and GPIO 68 (POWER_VCC3V3_CTRL) are raised by U-Boot; GPIO 54
+		 *   (p3-11) is muxed to the SPI-NAND controller under Linux and
+		 *   must not be touched from here.
+		 * The snapshot's 54/35/48/25 set was wrong for this board: 54 is
+		 * an SPI flash pin and 48/25 have no factory backing.
 		 */
-		wifi-3v3-gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
-		wifi-1v8-gpios = <&gpio2 3 GPIO_ACTIVE_HIGH>;
-		wifi-1v0-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
 
 		pcie@0,0 {
 			device_type = "pci";
@@ -479,4 +496,35 @@
 &woe {
 	memory-region = <&woe_ddr_reserved>;
 	status = "okay";
+};
+
+/*
+ * WiFi rail enables, hogged high at gpiochip registration time.
+ * GPIO 69/70/71 (gpio4.5/6/7 = p4-5/p4-6/p4-7) are the WiFi 3V3/1V8/1V0
+ * rail enables per the factory DTB (pcie@15200000 wifi-3v3/1v8/1v0 =
+ * <gpio4 5/6/7>) and the factory kernel vid=155 early table
+ * ("output gpio:69/70/71/54, value=1"). GPIO 35 (gpio2.3) is WIFI_1V in
+ * the same U-Boot vid table; raising it again here is harmless and makes
+ * the kernel independent of the U-Boot handoff.
+ * Hogs run when the gpio controllers probe - before any PCIe driver -
+ * which matches the factory zte_gpio_init() early-init timing.
+ * GPIO 54 (WIFI_1DOT8V) is intentionally NOT hogged: p3-11 is muxed to
+ * the SPI-NAND controller under Linux; U-Boot raised it before bootm.
+ */
+&gpio4 {
+	wifi-rails-hog {
+		gpio-hog;
+		gpios = <5 0>, <6 0>, <7 0>;
+		output-high;
+		line-name = "wifi-rail-enable";
+	};
+};
+
+&gpio2 {
+	wifi-1v0-hog {
+		gpio-hog;
+		gpios = <3 0>;
+		output-high;
+		line-name = "wifi-1v0-enable";
+	};
 };
