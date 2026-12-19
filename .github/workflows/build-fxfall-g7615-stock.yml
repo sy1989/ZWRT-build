@@ -33,11 +33,12 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: '机型：zte_g7615v2（联通 V2.0，MT7916 双频，推荐）/ zte_g7615av5（AV5）'
+        description: '机型：zte_g7615（ZX279132，真实 G7615 原版，推荐）/ zte_g7615v2、zte_g7615av5（这俩是 ZX279133，非原版 CPU）'
         required: false
         type: choice
-        default: 'zte_g7615v2'
+        default: 'zte_g7615'
         options:
+          - zte_g7615
           - zte_g7615v2
           - zte_g7615av5
       tag:
