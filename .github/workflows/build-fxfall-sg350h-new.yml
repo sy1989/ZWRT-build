@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 每天（东八区 02:00）拉取 fxfall/ZWRT next 分支最新 commit，编译 SG350H 固件 + SDK + ImageBuilder，
-# 直接发布到本仓库的 Release，不写 Artifacts。
+# 拉取 fxfall/ZWRT next 分支最新 commit，同时编译 SG350H 与 HX5-FM1Pro 两台机型
+# 固件 + SDK + ImageBuilder，直接发布到本仓库的 Release，不写 Artifacts。
+# 两台机型的 DTS / 机型定义均直接使用上游 next 自带版本，本 workflow 不做任何
+# DTS / 机型 / 补丁覆盖。
 #
 # 流程：
 #   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
@@ -27,7 +29,7 @@
 # 上游 commit SHA 只出现在 tag 名和 Release Notes 里（跨仓库 SHA 不能作为 --target）。
 # 因此 gh release 全部显式带 --repo "$GITHUB_REPOSITORY"，否则会误指向 fxfall/ZWRT。
 
-name: Daily Build fxfall/ZWRT (SG350H)
+name: Daily Build fxfall/ZWRT (SG350H + HX5-FM1Pro)
 
 on:
   workflow_dispatch:
@@ -60,7 +62,7 @@ env:
   UPSTREAM_REF: next
   ZWRT_TARGET: zte
   ZWRT_SUBTARGET: zx279133
-  DEVICE: star_sg350h
+  DEVICES: "star_sg350h zte_hx5_fm1pro"
 
 jobs:
   check:
@@ -154,7 +156,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
-    name: 编译并发布 SG350H
+    name: 编译并发布 SG350H + HX5-FM1Pro
     needs: check
     if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -225,15 +227,14 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 生成 .config（仅 SG350H + SDK + ImageBuilder）
+      - name: 生成 .config（SG350H + HX5-FM1Pro + SDK + ImageBuilder）
         env:
-          DEVICE: ${{ env.DEVICE }}
+          DEVICES: ${{ env.DEVICES }}
         run: |
           set -euo pipefail
           cat > .config <<EOF
           CONFIG_TARGET_${ZWRT_TARGET}=y
           CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}=y
-          CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${DEVICE}=y
           CONFIG_SDK=y
           CONFIG_IB=y
           # DEVEL 关闭时 CCACHE 符号不可见，make defconfig 会静默删掉它，
@@ -269,6 +270,11 @@ jobs:
           CONFIG_PACKAGE_logrotate=m
           EOF
 
+          # 同一次编译同时产出 SG350H 与 HX5-FM1Pro（同属 zte/zx279133）。
+          for dev in ${DEVICES}; do
+            echo "CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" >> .config
+          done
+
           make defconfig
 
           # 调试工具 devmem：/dev/mem 默认被 IO_STRICT_DEVMEM 挡掉（驱动 ioremap 过的
@@ -283,6 +289,15 @@ jobs:
 
           echo "=== 关键配置 ==="
           grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_" .config || true
+
+          # 机型护栏：两台机型都必须被 defconfig 识别，否则会静默少编一台。
+          for dev in ${DEVICES}; do
+            grep -qxF "CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" .config || {
+              echo "::error::.config 中没有机型 ${dev}（上游 next 缺该机型定义？）"
+              grep -E "CONFIG_TARGET_${ZWRT_TARGET}" .config || true
+              exit 1
+            }
+          done
 
           # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
           for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
@@ -424,6 +439,14 @@ jobs:
           SDK=( "${OUT}"/*sdk*.tar.* )
           IB=( "${OUT}"/*imagebuilder*.tar.* )
           [ "${#FIRMWARE[@]}" -gt 0 ] || { echo "::error::未找到固件镜像"; exit 1; }
+          # 机型护栏：两台机型的固件必须都在产物目录里。
+          for dev in ${DEVICES}; do
+            compgen -G "${OUT}/*${dev}*" >/dev/null || {
+              echo "::error::未找到 ${dev} 机型产物"
+              ls -lh "${OUT}" || true
+              exit 1
+            }
+          done
           [ "${#SDK[@]}" -gt 0 ] || { echo "::error::未找到 SDK 包"; exit 1; }
           [ "${#IB[@]}" -gt 0 ] || { echo "::error::未找到 ImageBuilder 包"; exit 1; }
 
@@ -433,7 +456,7 @@ jobs:
           done
 
           {
-            echo "### SG350H 固件 / SDK / ImageBuilder"
+            echo "### SG350H + HX5-FM1Pro 固件 / SDK / ImageBuilder"
             echo ""
             echo '```'
             cat SHA256SUMS.txt
@@ -458,7 +481,7 @@ jobs:
 
           NOTES_FILE="$(mktemp)"
           cat > "${NOTES_FILE}" <<EOF
-          SG350H (star_sg350h) 固件 + SDK + ImageBuilder
+          SG350H (star_sg350h) + HX5-FM1Pro (zte_hx5_fm1pro) 固件 + SDK + ImageBuilder
 
           - Release tag：${TAG}
           - 上游：https://github.com/${UPSTREAM_REPO}/commit/${COMMIT_SHA}
@@ -475,7 +498,7 @@ jobs:
             echo "release ${TAG} 已存在，更新资产"
           else
             gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-              --title "SG350H ${TAG} (${SHORT_SHA})" \
+              --title "SG350H+HX5-FM1Pro ${TAG} (${SHORT_SHA})" \
               --notes-file "${NOTES_FILE}"
           fi
 
