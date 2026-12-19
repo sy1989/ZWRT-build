@@ -235,6 +235,11 @@ jobs:
           cat > .config <<EOF
           CONFIG_TARGET_${ZWRT_TARGET}=y
           CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}=y
+          # 多机型同编：TARGET_MULTI_PROFILE 打开多设备菜单，PER_DEVICE_ROOTFS 让每台
+          # 机型只带自己的 DEVICE_PACKAGES 并各自生成 rootfs/initramfs（否则所有机型的
+          # 机型包会被合并进同一个 rootfs）。内核镜像仍共享一份，仅 DTS/FIT 按机型生成。
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
           CONFIG_SDK=y
           CONFIG_IB=y
           # DEVEL 关闭时 CCACHE 符号不可见，make defconfig 会静默删掉它，
@@ -271,8 +276,9 @@ jobs:
           EOF
 
           # 同一次编译同时产出 SG350H 与 HX5-FM1Pro（同属 zte/zx279133）。
+          # 多机型模式下设备符号带 TARGET_DEVICE_ 前缀。
           for dev in ${DEVICES}; do
-            echo "CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" >> .config
+            echo "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" >> .config
           done
 
           make defconfig
@@ -288,11 +294,20 @@ jobs:
           EOF
 
           echo "=== 关键配置 ==="
-          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_" .config || true
+          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_|MULTI_PROFILE|PER_DEVICE_ROOTFS|INITRAMFS_SEPARATE" .config || true
+
+          # 多机型护栏：没有 MULTI_PROFILE/PER_DEVICE_ROOTFS 时两台机型只会留下一台，
+          # 或把两台机型的包混进同一个 rootfs。
+          for sym in "CONFIG_TARGET_MULTI_PROFILE=y" "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃（多机型配置无效）"
+              exit 1
+            }
+          done
 
           # 机型护栏：两台机型都必须被 defconfig 识别，否则会静默少编一台。
           for dev in ${DEVICES}; do
-            grep -qxF "CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" .config || {
+            grep -qxF "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" .config || {
               echo "::error::.config 中没有机型 ${dev}（上游 next 缺该机型定义？）"
               grep -E "CONFIG_TARGET_${ZWRT_TARGET}" .config || true
               exit 1
