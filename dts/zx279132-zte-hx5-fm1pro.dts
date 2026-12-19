@@ -407,11 +407,17 @@
 				<0 0 0 4 &gic 0 0 GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
 		status = "okay";
 
-		/* Factory DTS: phandle 0x31 = gpio@10d10100 (gpio4, base 64). */
-		wifi-3v3-gpios = <&gpio4 5 GPIO_ACTIVE_HIGH>;
-		wifi-1v8-gpios = <&gpio4 6 GPIO_ACTIVE_HIGH>;
-		wifi-1v0-gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
+		/*
+		 * WiFi rails from the OpenWrt 132 snapshot DTS for this exact
+		 * board (zte,hx5-fm1pro / zx279132). The snapshot's single gpio
+		 * controller numbers pins linearly: 54/35/48 = gpio3.6/gpio2.3/
+		 * gpio3.0, reset 25 = gpio1.9 (active low). GPIO 69/70/71 are
+		 * LAN2/3/4 LEDs on this board, not WiFi supplies.
+		 */
+		wifi-3v3-gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
+		wifi-1v8-gpios = <&gpio2 3 GPIO_ACTIVE_HIGH>;
+		wifi-1v0-gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
 
 		pcie@0,0 {
 			device_type = "pci";
