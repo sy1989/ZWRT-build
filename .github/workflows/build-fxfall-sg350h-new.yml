@@ -237,6 +237,18 @@ jobs:
           CCACHE_DIR="$PWD/.ccache" ccache --max-size="${CCACHE_MAXSIZE:-4G}"
           CCACHE_DIR="$PWD/.ccache" ccache --show-config | grep -E 'max_size|cache_dir' || true
 
+      # 参考 fxfall/ZWRT#269：dl/ 源码包单独一份缓存，避免每次 make download。
+      - name: 恢复 dl 源码缓存
+        id: dl-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/dl
+          key: dl-zte-zx279133-${{ needs.check.outputs.sha }}-${{ github.run_id }}
+          restore-keys: |
+            dl-zte-zx279133-${{ needs.check.outputs.sha }}-
+            dl-zte-zx279133-
+            dl-
+
       - name: 拉取并安装 feeds
         run: |
           ./scripts/feeds update -a
@@ -381,6 +393,8 @@ jobs:
           # 个别第三方源不稳定，失败不中断，编译阶段会自动重试。
           make -j"$(nproc)" download || \
             { echo "::warning::部分源码包下载失败，继续尝试编译"; make -j1 V=s download || true; }
+          # 清掉失败/空的小文件，避免坏下载被缓存并在下次被当成有效文件。
+          find dl -type f -size -1024c -delete 2>/dev/null || true
 
       # 并行优先 + 失败目标定点串行重编 + 串行兜底，用来抗 OpenWrt 常见的
       # 未声明依赖竞态（ccache/libffi/lzo 等）。
@@ -481,6 +495,14 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+      - name: 保存 dl 源码缓存
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/dl
+          key: ${{ steps.dl-restore.outputs.cache-primary-key }}
 
       - name: 收集产物与校验和（不上传 Artifacts，只进 Release）
         id: collect
