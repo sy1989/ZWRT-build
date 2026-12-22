@@ -431,7 +431,17 @@ jobs:
               echo ">>> 定点重编 $tgt （串行 V=s）"
               case "$tgt" in
                 package/*)
-                  run_make "$tgt/host/compile" -j1 V=s || true
+                  # 仅当该包确实定义 host 构建时才先编 host 部分；否则顶层 Makefile
+                  # 会报 "No rule to make target '.../host/compile'" 并白白多跑一轮
+                  # make（日志噪音 + 每次多耗一次全量配置解析）。
+                  rel="${tgt#package/}"
+                  case "$rel" in
+                    feeds/*) pkgdir="$rel" ;;
+                    *) pkgdir="package/$rel" ;;
+                  esac
+                  if [ -f "$pkgdir/Makefile" ] &&                      grep -qE 'host-build\.mk|Host/(Compile|Install)|HOST_BUILD' "$pkgdir/Makefile"; then
+                    run_make "$tgt/host/compile" -j1 V=s || true
+                  fi
                   run_make "$tgt/compile" -j1 V=s || true
                   ;;
                 toolchain/*)
