@@ -394,7 +394,10 @@ jobs:
           make -j"$(nproc)" download || \
             { echo "::warning::部分源码包下载失败，继续尝试编译"; make -j1 V=s download || true; }
           # 清掉失败/空的小文件，避免坏下载被缓存并在下次被当成有效文件。
-          find dl -type f -size -1024c -delete 2>/dev/null || true
+          # 只清 dl 根目录的源码包：dl/go-mod-cache 里是 Go 模块缓存，包含大量
+          # 小于 1KB 的必需源码（go.mod、internal 子包等），误删会让后续构建报
+          # "no required module provides package" / "build constraints exclude all Go files"。
+          find dl -maxdepth 1 -type f -size -1024c -delete 2>/dev/null || true
 
       # 并行优先 + 失败目标定点串行重编 + 串行兜底，用来抗 OpenWrt 常见的
       # 未声明依赖竞态（ccache/libffi/lzo 等）。
