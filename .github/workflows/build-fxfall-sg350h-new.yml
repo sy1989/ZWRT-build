@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 拉取 fxfall/ZWRT next 分支最新 commit，同时编译 SG350H 与 HX5-FM1Pro 两台机型
+# 拉取 fxfall/ZWRT 默认分支最新 commit，同时编译 SG350H 与 HX5-FM1Pro 两台机型
 # 固件 + SDK + ImageBuilder，直接发布到本仓库的 Release，不写 Artifacts。
-# 两台机型的 DTS / 机型定义均直接使用上游 next 自带版本，本 workflow 不做任何
+# 两台机型的 DTS / 机型定义均直接使用上游默认分支自带版本，本 workflow 不做任何
 # DTS / 机型 / 补丁覆盖。
 #
 # 流程：
 #   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
 #      （例如 12 月 9 日凌晨构建 -> 26.12.08），手动触发时可自定义。
-#      用 git ls-remote 读上游 next 分支的 HEAD：
+#      用 git ls-remote --symref 解析上游默认分支并读取其 HEAD：
 #        - tag 已存在          -> 跳过（即使上游有新 commit，当天也只构建一次）
 #        - commit == LAST_COMMIT -> 跳过（force=true 可绕过这一条）
 #      两种情况都整条 build job 不启动（连源码都不拉）。
@@ -59,7 +59,6 @@ permissions:
 # 大写 TARGET 会覆盖 libffi 等包的 tdep 目录名，导致诡异的编译失败。
 env:
   UPSTREAM_REPO: fxfall/ZWRT
-  UPSTREAM_REF: next
   ZWRT_TARGET: zte
   ZWRT_SUBTARGET: zx279133
   DEVICES: "star_sg350h zte_hx5_fm1pro"
@@ -85,12 +84,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          SHA_LINE="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/heads/${UPSTREAM_REF}")"
-          SHA="${SHA_LINE%%[[:space:]]*}"
+          # 不写死分支名：通过 HEAD 的 symref 解析上游当前默认分支，再取该分支 HEAD。
+          HEAD_LINE="$(git ls-remote --symref "https://github.com/${UPSTREAM_REPO}.git" HEAD)"
+          REF="$(printf '%s\n' "${HEAD_LINE}" | awk '$1=="ref:" {print $2; exit}')"
+          SHA="$(printf '%s\n' "${HEAD_LINE}" | awk '$2=="HEAD" && $1!="ref:" {print $1; exit}')"
           [ -n "${SHA}" ] || {
-            echo "::error::无法获取 ${UPSTREAM_REPO}@${UPSTREAM_REF} 的 HEAD"
+            echo "::error::无法获取 ${UPSTREAM_REPO} 默认分支的 HEAD"
             exit 1
           }
+          BRANCH="${REF#refs/heads/}"
+          [ -n "${BRANCH}" ] || BRANCH="HEAD"
 
           # tag：手动触发可指定；否则用东八区「前一天」的日期 YY.MM.DD
           # （12 月 9 日凌晨 02:00 构建 -> 26.12.08）
@@ -145,7 +148,7 @@ jobs:
           {
             echo "### 更新检查"
             echo ""
-            echo "- 上游：\`${UPSTREAM_REPO}@${UPSTREAM_REF}\`"
+            echo "- 上游：\`${UPSTREAM_REPO}\` 默认分支 \`${BRANCH}\`"
             echo "- 上游 HEAD：\`${SHA}\`"
             echo "- LAST_COMMIT：\`${LAST_COMMIT:-（未设置）}\`"
             echo "- Release tag：\`${TAG}\`（$([ "${TAG_EXISTS}" = true ] && echo 已存在 || echo 不存在)）"
@@ -346,7 +349,7 @@ jobs:
           # 机型护栏：两台机型都必须被 defconfig 识别，否则会静默少编一台。
           for dev in ${DEVICES}; do
             grep -qxF "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" .config || {
-              echo "::error::.config 中没有机型 ${dev}（上游 next 缺该机型定义？）"
+              echo "::error::.config 中没有机型 ${dev}（上游默认分支缺该机型定义？）"
               grep -E "CONFIG_TARGET_${ZWRT_TARGET}" .config || true
               exit 1
             }
