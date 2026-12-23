@@ -309,6 +309,8 @@ jobs:
           CONFIG_PACKAGE_qrencode=m
           CONFIG_PACKAGE_xray-core=m
           CONFIG_PACKAGE_logrotate=m
+          CONFIG_PACKAGE_luci-app-zmesh=y
+          CONFIG_PACKAGE_zmesh=y
           EOF
 
           # 同一次编译同时产出 SG350H 与 HX5-FM1Pro（同属 zte/zx279133）。
