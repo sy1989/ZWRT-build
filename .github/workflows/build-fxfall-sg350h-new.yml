@@ -276,8 +276,6 @@ jobs:
           # 导致 .ccache 一直为空、缓存全程空跑。
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
-          # 编译 target（zte/zx279133）支持的全部内核模块（kmod 均按 =m 选中）。
-          CONFIG_ALL_KMODS=y
           CONFIG_PACKAGE_iperf3=m
           CONFIG_PACKAGE_curl=m
           CONFIG_PACKAGE_miniupnpd-nftables=m
@@ -337,7 +335,7 @@ jobs:
           EOF
 
           echo "=== 关键配置 ==="
-          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL|ALL_KMODS)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_|MULTI_PROFILE|PER_DEVICE_ROOTFS|INITRAMFS_SEPARATE" .config || true
+          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_|MULTI_PROFILE|PER_DEVICE_ROOTFS|INITRAMFS_SEPARATE" .config || true
 
           # 多机型护栏：没有 MULTI_PROFILE/PER_DEVICE_ROOTFS 时两台机型只会留下一台，
           # 或把两台机型的包混进同一个 rootfs。
@@ -358,8 +356,7 @@ jobs:
           done
 
           # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
-          # ALL_KMODS 被丢弃则只剩手工选中的 kmod，起不到全量模块的作用。
-          for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y" "CONFIG_ALL_KMODS=y"; do
+          for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
             grep -qxF "${sym}" .config || {
               echo "::error::${sym} 被 make defconfig 丢弃"
               exit 1
