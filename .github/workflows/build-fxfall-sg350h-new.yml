@@ -184,6 +184,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # actions/checkout 按 SHA pin 检出时是 detached HEAD，HEAD@{u} 为空；
+      # scripts/getver.sh 的 ORIGIN 回退链没有 origin/next，会落到滞后的
+      # origin/master，导致版本串末尾恒为 master HEAD（如 r38569+559-7e5ef9ddf2）。
+      # 给 pinned SHA 建立 next 分支并绑定 upstream，让 getver.sh 命中 HEAD@{u}，
+      # 版本串末尾即为实际编译 commit；检出内容不变。
+      - name: 为 pinned SHA 建立 next 分支跟踪（修正版本号）
+        run: |
+          git rev-parse --verify --quiet refs/remotes/origin/next >/dev/null || {
+            echo "::error::缺少 refs/remotes/origin/next，无法修正版本串"
+            exit 1
+          }
+          SHA="$(git rev-parse HEAD)"
+          git checkout -B next "$SHA"
+          git branch --set-upstream-to=origin/next
+          echo "=== HEAD / upstream / getver ==="
+          git status -sb | head -3
+          echo "HEAD@{u} = $(git rev-parse --verify --symbolic-full-name HEAD@{u})"
+          echo "getver   = $(./scripts/getver.sh)"
+
       - name: 释放磁盘空间
         run: |
           echo "=== before ==="; df -h /
