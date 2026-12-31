@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 拉取 fxfall/ZWRT 默认分支最新 commit，同时编译 SG350H 与 HX5-FM1Pro 两台机型
-# 固件 + SDK + ImageBuilder，直接发布到本仓库的 Release，不写 Artifacts。
-# 两台机型的 DTS / 机型定义均直接使用上游默认分支自带版本，本 workflow 不做任何
-# DTS / 机型 / 补丁覆盖。
+# 拉取 fxfall/ZWRT 默认分支最新 commit，编译 SG350H（zte/zx279133）与
+# HX5-FM1Pro（zte/zx279132）两台机型固件 + SDK + ImageBuilder，直接发布到本仓库
+# 的 Release，不写 Artifacts。两台机型的 DTS / 机型定义均直接使用上游默认分支
+# 自带版本，本 workflow 不做任何 DTS / 机型 / 补丁覆盖。
+#
+# 两个 subtarget 在 OpenWrt Kconfig 里是 choice（单选），不能同一棵 make 树同时编；
+# 因此在同一次 checkout 里按 BUILD_PROFILES 顺序编两次，共享 dl/、交叉工具链、
+# host 工具与用户态包（build_dir/target-* 与 TOOLCHAIN_DIR_NAME 不含 SUBTARGET），
+# 第二个 subtarget 只重编内核 + kmod（build_dir/linux-zte_<subtarget> 独立）。
 #
 # 流程：
 #   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
@@ -60,8 +65,11 @@ permissions:
 env:
   UPSTREAM_REPO: fxfall/ZWRT
   ZWRT_TARGET: zte
-  ZWRT_SUBTARGET: zx279133
-  DEVICES: "star_sg350h zte_hx5_fm1pro"
+  # 每行 "<subtarget> <device...>"；同一 checkout 内顺序构建，复用工具链与用户态包。
+  # 上游 33a8bd42ae 拆出 zx279132 subtarget 后，zte_hx5_fm1pro 归属 zx279132。
+  BUILD_PROFILES: |
+    zx279133 star_sg350h
+    zx279132 zte_hx5_fm1pro
 
 jobs:
   check:
@@ -71,6 +79,7 @@ jobs:
     outputs:
       sha: ${{ steps.upstream.outputs.sha }}
       short: ${{ steps.upstream.outputs.short }}
+      branch: ${{ steps.upstream.outputs.branch }}
       tag: ${{ steps.upstream.outputs.tag }}
       skip: ${{ steps.upstream.outputs.skip }}
     steps:
@@ -142,6 +151,7 @@ jobs:
 
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "short=${SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
 
@@ -185,19 +195,25 @@ jobs:
           persist-credentials: false
 
       # actions/checkout 按 SHA pin 检出时是 detached HEAD，HEAD@{u} 为空；
-      # scripts/getver.sh 的 ORIGIN 回退链没有 origin/next，会落到滞后的
-      # origin/master，导致版本串末尾恒为 master HEAD（如 r38569+559-7e5ef9ddf2）。
-      # 给 pinned SHA 建立 next 分支并绑定 upstream，让 getver.sh 命中 HEAD@{u}，
-      # 版本串末尾即为实际编译 commit；检出内容不变。
-      - name: 为 pinned SHA 建立 next 分支跟踪（修正版本号）
+      # scripts/getver.sh 的 ORIGIN 回退链若找不到 HEAD@{u}，会落到滞后的
+      # origin/master，导致版本串末尾与实际编译 commit 不符。
+      # 给 pinned SHA 建立 check 解析出的默认分支（当前为 master，曾为 next）并绑定
+      # upstream，让 getver.sh 命中 HEAD@{u}；检出内容不变。
+      - name: 为 pinned SHA 建立分支跟踪（修正版本号）
+        env:
+          BRANCH: ${{ needs.check.outputs.branch }}
         run: |
-          git rev-parse --verify --quiet refs/remotes/origin/next >/dev/null || {
-            echo "::error::缺少 refs/remotes/origin/next，无法修正版本串"
+          [ -n "${BRANCH}" ] && [ "${BRANCH}" != "HEAD" ] || {
+            echo "::error::无法解析上游默认分支名"
+            exit 1
+          }
+          git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}" >/dev/null || {
+            echo "::error::缺少 refs/remotes/origin/${BRANCH}，无法修正版本串"
             exit 1
           }
           SHA="$(git rev-parse HEAD)"
-          git checkout -B next "$SHA"
-          git branch --set-upstream-to=origin/next
+          git checkout -B "${BRANCH}" "$SHA"
+          git branch --set-upstream-to="origin/${BRANCH}"
           echo "=== HEAD / upstream / getver ==="
           git status -sb | head -3
           echo "HEAD@{u} = $(git rev-parse --verify --symbolic-full-name HEAD@{u})"
@@ -246,10 +262,10 @@ jobs:
           # 命中旧条目后会跳过 save，后续新编出的对象就存不进去（失败后补跑尤其明显）。
           # 参考 fxfall/ZWRT#269：每次 run 写一个新条目，保存前先由 restore-keys
           # 恢复最近一次同机型缓存，实现增量累积。
-          key: ccache-zte-zx279133-${{ needs.check.outputs.sha }}-${{ github.run_id }}
+          key: ccache-zte-${{ needs.check.outputs.sha }}-${{ github.run_id }}
           restore-keys: |
-            ccache-zte-zx279133-${{ needs.check.outputs.sha }}-
-            ccache-zte-zx279133-
+            ccache-zte-${{ needs.check.outputs.sha }}-
+            ccache-zte-
             ccache-
 
       - name: 配置 ccache 上限
@@ -265,10 +281,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/dl
-          key: dl-zte-zx279133-${{ needs.check.outputs.sha }}-${{ github.run_id }}
+          key: dl-zte-${{ needs.check.outputs.sha }}-${{ github.run_id }}
           restore-keys: |
-            dl-zte-zx279133-${{ needs.check.outputs.sha }}-
-            dl-zte-zx279133-
+            dl-zte-${{ needs.check.outputs.sha }}-
+            dl-zte-
             dl-
 
       - name: 拉取并安装 feeds
@@ -276,156 +292,12 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 生成 .config（SG350H + HX5-FM1Pro + SDK + ImageBuilder）
-        env:
-          DEVICES: ${{ env.DEVICES }}
-        run: |
-          set -euo pipefail
-          cat > .config <<EOF
-          CONFIG_TARGET_${ZWRT_TARGET}=y
-          CONFIG_TARGET_${ZWRT_TARGET}_${ZWRT_SUBTARGET}=y
-          # 多机型同编：TARGET_MULTI_PROFILE 打开多设备菜单，PER_DEVICE_ROOTFS 让每台
-          # 机型只带自己的 DEVICE_PACKAGES 并各自生成 rootfs/initramfs（否则所有机型的
-          # 机型包会被合并进同一个 rootfs）。内核镜像仍共享一份，仅 DTS/FIT 按机型生成。
-          CONFIG_TARGET_MULTI_PROFILE=y
-          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
-          CONFIG_SDK=y
-          CONFIG_IB=y
-          # DEVEL 关闭时 CCACHE 符号不可见，make defconfig 会静默删掉它，
-          # 导致 .ccache 一直为空、缓存全程空跑。
-          CONFIG_DEVEL=y
-          CONFIG_CCACHE=y
-          CONFIG_PACKAGE_iperf3=m
-          CONFIG_PACKAGE_curl=m
-          CONFIG_PACKAGE_miniupnpd-nftables=m
-          CONFIG_PACKAGE_miniupnpd-iptables=n
-          CONFIG_PACKAGE_luci-app-upnp=m
-          CONFIG_PACKAGE_luci-compat=m
-          CONFIG_PACKAGE_wget-ssl=m
-          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=m
-          CONFIG_PACKAGE_luci-app-zte-iptv=m
-          CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=m
-          CONFIG_PACKAGE_luci-app-smartdns=m
-          CONFIG_PACKAGE_smartdns=m
-          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=m
-          CONFIG_PACKAGE_luci-app-ttyd=m
-          CONFIG_PACKAGE_ttyd=m
-          CONFIG_PACKAGE_luci-app-wol=m
-          CONFIG_PACKAGE_etherwake=m
-          CONFIG_PACKAGE_ethtool=m
-          # 调试工具：mdio-tools（PHY/SerDes 寄存器读写）
-          CONFIG_PACKAGE_mdio-tools=y
-          # 多机型 + PER_DEVICE_ROOTFS 下基础 rootfs 不再并入设备包：
-          # 默认 luci 会拉入 fw3 的 firewall 和默认变体 ip-tiny，而设备包
-          # （ZTE_ONU_COMMON_PACKAGES）固定使用 firewall4 / ip-full，分阶段
-          # apk 安装时两组互斥包同时出现在 world 里就会 unable to select。
-          # 把基础 rootfs 也钉到设备包同一套实现。
-          # CONFIG_PACKAGE_firewall is not set
-          CONFIG_PACKAGE_firewall4=y
-          # CONFIG_PACKAGE_ip-tiny is not set
-          CONFIG_PACKAGE_ip-full=y
-          CONFIG_PACKAGE_luci-app-ddns=m
-          CONFIG_PACKAGE_ddns-scripts=m
-          CONFIG_PACKAGE_ddns-scripts-cloudflare=m
-          CONFIG_PACKAGE_luci-proto-wireguard=m
-          CONFIG_PACKAGE_qrencode=m
-          CONFIG_PACKAGE_xray-core=m
-          CONFIG_PACKAGE_logrotate=m
-          CONFIG_PACKAGE_luci-app-zmesh=y
-          CONFIG_PACKAGE_zmesh=y
-          EOF
-
-          # 同一次编译同时产出 SG350H 与 HX5-FM1Pro（同属 zte/zx279133）。
-          # 多机型模式下设备符号带 TARGET_DEVICE_ 前缀。
-          for dev in ${DEVICES}; do
-            echo "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" >> .config
-          done
-
-          make defconfig
-
-          # 调试工具 devmem：/dev/mem 默认被 IO_STRICT_DEVMEM 挡掉（驱动 ioremap 过的
-          # 区域 open 直接 ENXIO）。KERNEL_* 必须在 defconfig 之后追加：
-          # include/kernel-defaults.mk 会剥掉 KERNEL_ 前缀注入内核配置；
-          # 反过来先写再 defconfig 会被清掉。
-          cat >> .config <<'EOF'
-          CONFIG_KERNEL_DEVMEM=y
-          # CONFIG_KERNEL_STRICT_DEVMEM is not set
-          # CONFIG_KERNEL_IO_STRICT_DEVMEM is not set
-          EOF
-
-          echo "=== 关键配置 ==="
-          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_|MULTI_PROFILE|PER_DEVICE_ROOTFS|INITRAMFS_SEPARATE" .config || true
-
-          # 多机型护栏：没有 MULTI_PROFILE/PER_DEVICE_ROOTFS 时两台机型只会留下一台，
-          # 或把两台机型的包混进同一个 rootfs。
-          for sym in "CONFIG_TARGET_MULTI_PROFILE=y" "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"; do
-            grep -qxF "${sym}" .config || {
-              echo "::error::${sym} 被 make defconfig 丢弃（多机型配置无效）"
-              exit 1
-            }
-          done
-
-          # 机型护栏：两台机型都必须被 defconfig 识别，否则会静默少编一台。
-          for dev in ${DEVICES}; do
-            grep -qxF "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${ZWRT_SUBTARGET}_DEVICE_${dev}=y" .config || {
-              echo "::error::.config 中没有机型 ${dev}（上游默认分支缺该机型定义？）"
-              grep -E "CONFIG_TARGET_${ZWRT_TARGET}" .config || true
-              exit 1
-            }
-          done
-
-          # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
-          for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
-            grep -qxF "${sym}" .config || {
-              echo "::error::${sym} 被 make defconfig 丢弃"
-              exit 1
-            }
-          done
-
-          # 基础包护栏：必须与设备包一致使用 firewall4 / ip-full，
-          # 否则 per-device rootfs 两阶段 apk 安装会报 firewall/firewall4、
-          # ip-tiny/ip-full 互斥冲突。
-          for sym in "CONFIG_PACKAGE_firewall4=y" "CONFIG_PACKAGE_ip-full=y"; do
-            grep -qxF "${sym}" .config || {
-              echo "::error::${sym} 被 make defconfig 丢弃（会与设备包冲突）"
-              grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
-              exit 1
-            }
-          done
-          if grep -qE '^CONFIG_PACKAGE_(firewall|ip-tiny)=[ym]$' .config; then
-            echo "::error::.config 仍启用 firewall(fw3) 或 ip-tiny，与设备包 firewall4/ip-full 冲突"
-            grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
-            exit 1
-          fi
-
-          # 调试工具护栏：缺一个就直接失败，避免静默出一个没有 devmem/mdio 的固件。
-          grep -qE '^CONFIG_PACKAGE_mdio-tools=[ym]$' .config || {
-            echo "::error::mdio-tools 未进入 .config"
-            exit 1
-          }
-          for sym in "CONFIG_KERNEL_DEVMEM=y" \
-                     "# CONFIG_KERNEL_STRICT_DEVMEM is not set" \
-                     "# CONFIG_KERNEL_IO_STRICT_DEVMEM is not set"; do
-            grep -qxF "${sym}" .config || {
-              echo "::error::${sym} 未写入 .config"
-              exit 1
-            }
-          done
-
-      - name: 下载源码包
-        run: |
-          # 个别第三方源不稳定，失败不中断，编译阶段会自动重试。
-          make -j"$(nproc)" download || \
-            { echo "::warning::部分源码包下载失败，继续尝试编译"; make -j1 V=s download || true; }
-          # 只清 download.pl 未收尾的临时文件（<name>.dl / <name>.hash）：
-          # 下载脚本先写 .dl、校验哈希通过后才原子改名成正式源码包，所以正式
-          # 源码包不会出现半截小文件；按大小删文件会误伤合法小文件（之前递归
-          # 清理 dl/go-mod-cache 就导致过 xray-core 构建失败）。
-          find dl -maxdepth 1 -type f \( -name '*.dl' -o -name '*.hash' \) -delete 2>/dev/null || true
-
-      # 并行优先 + 失败目标定点串行重编 + 串行兜底，用来抗 OpenWrt 常见的
-      # 未声明依赖竞态（ccache/libffi/lzo 等）。
-      - name: 编译（并行优先 · 多轮重试 · 串行兜底）
+      # OpenWrt 的 Subtarget 是 Kconfig choice（一次只能选一个），因此在同一份
+      # checkout 里按 BUILD_PROFILES 顺序编两次：dl/、交叉工具链、host 工具与
+      # 用户态包（build_dir/target-* 名称不含 SUBTARGET）全部复用，第二个
+      # subtarget 只需重编内核/kmod（build_dir/linux-zte_<subtarget> 独立）。
+      # 并行优先 + 失败目标定点串行重编 + 串行兜底，抗 OpenWrt 依赖竞态。
+      - name: 依次生成 .config 并编译两个 subtarget
         env:
           PARALLEL_ATTEMPTS: 4
           SERIAL_ATTEMPTS: 2
@@ -478,45 +350,184 @@ jobs:
             done
           }
 
-          ok=0
-          for i in $(seq 1 "$PAR"); do
-            : > attempt.log
-            echo "================ 并行第 ${i}/${PAR} 轮 ================"
-            if run_make -j"$NPROC"; then ok=1; break; fi
-            collect_failed
-            if [ -s failed.txt ]; then
-              echo "::warning::并行第 ${i} 轮失败：$(tr '\n' ' ' < failed.txt)"
-              repair_failed
-            else
-              echo "::warning::并行第 ${i} 轮失败，未摘到具体包，直接进下一轮"
-            fi
-            sleep 10
-          done
-
-          if [ "$ok" != 1 ]; then
-            for i in $(seq 1 "$SER"); do
+          compile_one() {
+            local subtarget="$1"
+            local i ok=0
+            for i in $(seq 1 "$PAR"); do
               : > attempt.log
-              echo "================ 串行第 ${i}/${SER} 轮 ================"
-              if run_make -j1 V=s; then ok=1; break; fi
+              echo "================ ${subtarget} 并行第 ${i}/${PAR} 轮 ================"
+              if run_make -j"$NPROC"; then ok=1; break; fi
+              collect_failed
+              if [ -s failed.txt ]; then
+                echo "::warning::${subtarget} 并行第 ${i} 轮失败：$(tr '\n' ' ' < failed.txt)"
+                repair_failed
+              else
+                echo "::warning::${subtarget} 并行第 ${i} 轮失败，未摘到具体包，直接进下一轮"
+              fi
               sleep 10
             done
+            if [ "$ok" != 1 ]; then
+              for i in $(seq 1 "$SER"); do
+                : > attempt.log
+                echo "================ ${subtarget} 串行第 ${i}/${SER} 轮 ================"
+                if run_make -j1 V=s; then ok=1; break; fi
+                sleep 10
+              done
+            fi
+            [ "$ok" = 1 ] || {
+              echo "::error::${subtarget} 并行 ${PAR} 轮（含定点重编）+ 串行 ${SER} 轮均失败"
+              exit 1
+            }
+          }
+
+          while read -r subtarget devices; do
+            [ -n "${subtarget:-}" ] || continue
+            echo "################ 开始构建 ${ZWRT_TARGET}/${subtarget} (${devices}) ################"
+
+          cat > .config <<EOF
+          CONFIG_TARGET_${ZWRT_TARGET}=y
+          CONFIG_TARGET_${ZWRT_TARGET}_${subtarget}=y
+          # MULTI_PROFILE 打开设备菜单；PER_DEVICE_ROOTFS 让每台机型只带自己的
+          # DEVICE_PACKAGES 并各自生成 rootfs/initramfs。
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_SDK=y
+          CONFIG_IB=y
+          # DEVEL 关闭时 CCACHE 符号不可见，make defconfig 会静默删掉它，
+          # 导致 .ccache 一直为空、缓存全程空跑。
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_iperf3=m
+          CONFIG_PACKAGE_curl=m
+          CONFIG_PACKAGE_miniupnpd-nftables=m
+          CONFIG_PACKAGE_miniupnpd-iptables=n
+          CONFIG_PACKAGE_luci-app-upnp=m
+          CONFIG_PACKAGE_luci-compat=m
+          CONFIG_PACKAGE_wget-ssl=m
+          CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=m
+          CONFIG_PACKAGE_luci-app-zte-iptv=m
+          CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=m
+          CONFIG_PACKAGE_luci-app-smartdns=m
+          CONFIG_PACKAGE_smartdns=m
+          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=m
+          CONFIG_PACKAGE_luci-app-ttyd=m
+          CONFIG_PACKAGE_ttyd=m
+          CONFIG_PACKAGE_luci-app-wol=m
+          CONFIG_PACKAGE_etherwake=m
+          CONFIG_PACKAGE_ethtool=m
+          # 调试工具：mdio-tools（PHY/SerDes 寄存器读写）
+          CONFIG_PACKAGE_mdio-tools=y
+          # 多机型 + PER_DEVICE_ROOTFS 下基础 rootfs 不再并入设备包：
+          # 默认 luci 会拉入 fw3 的 firewall 和默认变体 ip-tiny，而设备包
+          # （ZTE_ONU_COMMON_PACKAGES）固定使用 firewall4 / ip-full，分阶段
+          # apk 安装时两组互斥包同时出现在 world 里就会 unable to select。
+          # 把基础 rootfs 也钉到设备包同一套实现。
+          # CONFIG_PACKAGE_firewall is not set
+          CONFIG_PACKAGE_firewall4=y
+          # CONFIG_PACKAGE_ip-tiny is not set
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_luci-app-ddns=m
+          CONFIG_PACKAGE_ddns-scripts=m
+          CONFIG_PACKAGE_ddns-scripts-cloudflare=m
+          CONFIG_PACKAGE_luci-proto-wireguard=m
+          CONFIG_PACKAGE_qrencode=m
+          CONFIG_PACKAGE_xray-core=m
+          CONFIG_PACKAGE_logrotate=m
+          CONFIG_PACKAGE_luci-app-zmesh=y
+          CONFIG_PACKAGE_zmesh=y
+          EOF
+
+          # 多机型模式下设备符号带 TARGET_DEVICE_ 前缀，且按 subtarget 区分。
+          for dev in ${devices}; do
+            echo "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${subtarget}_DEVICE_${dev}=y" >> .config
+          done
+
+          make defconfig
+
+          # 调试工具 devmem：/dev/mem 默认被 IO_STRICT_DEVMEM 挡掉（驱动 ioremap 过的
+          # 区域 open 直接 ENXIO）。KERNEL_* 必须在 defconfig 之后追加：
+          # include/kernel-defaults.mk 会剥掉 KERNEL_ 前缀注入内核配置；
+          # 反过来先写再 defconfig 会被清掉。
+          cat >> .config <<'EOF'
+          CONFIG_KERNEL_DEVMEM=y
+          # CONFIG_KERNEL_STRICT_DEVMEM is not set
+          # CONFIG_KERNEL_IO_STRICT_DEVMEM is not set
+          EOF
+
+          echo "=== ${subtarget} 关键配置 ==="
+          grep -E "CONFIG_(SDK|IB|CCACHE|DEVEL)=|KERNEL_(IO_)?STRICT_DEVMEM|KERNEL_DEVMEM|PACKAGE_mdio-tools|AUTOREBUILD|CONFIG_TARGET_${ZWRT_TARGET}|DEVICE_|MULTI_PROFILE|PER_DEVICE_ROOTFS|INITRAMFS_SEPARATE" .config || true
+
+          for sym in "CONFIG_TARGET_MULTI_PROFILE=y" "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃（多机型配置无效）"
+              exit 1
+            }
+          done
+
+          # 机型护栏：该 subtarget 的机型必须被 defconfig 识别，否则会静默少编一台。
+          for dev in ${devices}; do
+            grep -qxF "CONFIG_TARGET_DEVICE_${ZWRT_TARGET}_${subtarget}_DEVICE_${dev}=y" .config || {
+              echo "::error::.config 中没有机型 ${dev}（上游默认分支 ${subtarget} 缺该机型定义？）"
+              grep -E "CONFIG_TARGET_${ZWRT_TARGET}" .config || true
+              exit 1
+            }
+          done
+
+          # 护栏：defconfig 若丢弃 CCACHE，后面 restore/save 都会静默失效。
+          for sym in "CONFIG_DEVEL=y" "CONFIG_CCACHE=y" "CONFIG_SDK=y" "CONFIG_IB=y"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃"
+              exit 1
+            }
+          done
+
+          # 基础包护栏：必须与设备包一致使用 firewall4 / ip-full，
+          # 否则 per-device rootfs 两阶段 apk 安装会报 firewall/firewall4、
+          # ip-tiny/ip-full 互斥冲突。
+          for sym in "CONFIG_PACKAGE_firewall4=y" "CONFIG_PACKAGE_ip-full=y"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 被 make defconfig 丢弃（会与设备包冲突）"
+              grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
+              exit 1
+            }
+          done
+          if grep -qE '^CONFIG_PACKAGE_(firewall|ip-tiny)=[ym]$' .config; then
+            echo "::error::.config 仍启用 firewall(fw3) 或 ip-tiny，与设备包 firewall4/ip-full 冲突"
+            grep -E "CONFIG_PACKAGE_(firewall4?|ip-tiny|ip-full)=" .config || true
+            exit 1
           fi
+
+          # 调试工具护栏：缺一个就直接失败，避免静默出一个没有 devmem/mdio 的固件。
+          grep -qE '^CONFIG_PACKAGE_mdio-tools=[ym]$' .config || {
+            echo "::error::mdio-tools 未进入 .config"
+            exit 1
+          }
+          for sym in "CONFIG_KERNEL_DEVMEM=y" \
+                     "# CONFIG_KERNEL_STRICT_DEVMEM is not set" \
+                     "# CONFIG_KERNEL_IO_STRICT_DEVMEM is not set"; do
+            grep -qxF "${sym}" .config || {
+              echo "::error::${sym} 未写入 .config"
+              exit 1
+            }
+          done
+
+          # 个别第三方源不稳定，失败不中断，编译阶段会自动重试。
+          make -j"${NPROC}" download || \
+            { echo "::warning::部分源码包下载失败，继续尝试编译"; make -j1 V=s download || true; }
+          # 只清 download.pl 未收尾的临时文件（<name>.dl / <name>.hash）：
+          # 按大小删文件会误伤合法小文件（之前清理 dl/go-mod-cache 导致过
+          # xray-core 构建失败）。
+          find dl -maxdepth 1 -type f \( -name '*.dl' -o -name '*.hash' \) -delete 2>/dev/null || true
+
+          compile_one "${subtarget}"
+          done <<< "${BUILD_PROFILES}"
 
           {
             echo "### 编译结果"
             echo ""
-            if [ "$ok" = 1 ]; then
-              echo "- 结果：**成功**（make 共调用 ${ROUND} 次）"
-            else
-              echo "- 结果：**失败**（并行 ${PAR} 轮 + 串行 ${SER} 轮全部未通过）"
-            fi
+            echo "- 结果：**成功**（make 共调用 ${ROUND} 次）"
             echo "- build.log：$(wc -l < build.log) 行"
           } >> "$GITHUB_STEP_SUMMARY"
-
-          [ "$ok" = 1 ] || {
-            echo "::error::并行 ${PAR} 轮（含定点重编）+ 串行 ${SER} 轮均失败"
-            exit 1
-          }
 
       - name: ccache 命中统计
         if: always()
@@ -546,21 +557,26 @@ jobs:
         run: |
           set -uo pipefail
           shopt -s nullglob
-          OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
-          ls -lh "${OUT}" || true
+          OUT_DIRS=()
+          while read -r subtarget devices; do
+            [ -n "${subtarget:-}" ] || continue
+            OUT="bin/targets/${ZWRT_TARGET}/${subtarget}"
+            ls -lh "${OUT}" || true
+            OUT_DIRS+=("${OUT}")
+            # 机型护栏：每个 subtarget 的机型固件都必须存在。
+            for dev in ${devices}; do
+              compgen -G "${OUT}/*${dev}*" >/dev/null || {
+                echo "::error::未找到 ${dev} 机型产物（${subtarget}）"
+                ls -lh "${OUT}" || true
+                exit 1
+              }
+            done
+          done <<< "${BUILD_PROFILES}"
 
-          FIRMWARE=( "${OUT}"/*.bin "${OUT}"/*.itb )
-          SDK=( "${OUT}"/*sdk*.tar.* )
-          IB=( "${OUT}"/*imagebuilder*.tar.* )
+          FIRMWARE=( "${OUT_DIRS[@]}"/*.bin "${OUT_DIRS[@]}"/*.itb )
+          SDK=( "${OUT_DIRS[@]}"/*sdk*.tar.* )
+          IB=( "${OUT_DIRS[@]}"/*imagebuilder*.tar.* )
           [ "${#FIRMWARE[@]}" -gt 0 ] || { echo "::error::未找到固件镜像"; exit 1; }
-          # 机型护栏：两台机型的固件必须都在产物目录里。
-          for dev in ${DEVICES}; do
-            compgen -G "${OUT}/*${dev}*" >/dev/null || {
-              echo "::error::未找到 ${dev} 机型产物"
-              ls -lh "${OUT}" || true
-              exit 1
-            }
-          done
           [ "${#SDK[@]}" -gt 0 ] || { echo "::error::未找到 SDK 包"; exit 1; }
           [ "${#IB[@]}" -gt 0 ] || { echo "::error::未找到 ImageBuilder 包"; exit 1; }
 
@@ -588,14 +604,20 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          OUT="bin/targets/${ZWRT_TARGET}/${ZWRT_SUBTARGET}"
+          UPLOAD_FILES=()
+          while read -r subtarget devices; do
+            [ -n "${subtarget:-}" ] || continue
+            OUT="bin/targets/${ZWRT_TARGET}/${subtarget}"
+            UPLOAD_FILES+=( "${OUT}"/*.bin "${OUT}"/*.itb \
+                            "${OUT}"/*sdk*.tar.* "${OUT}"/*imagebuilder*.tar.* )
+          done <<< "${BUILD_PROFILES}"
 
           # tag 已在 check job 确定（默认东八区前一天 YY.MM.DD，手动可指定）。
           STAMP="$(date -u -d '+8 hours' +%Y%m%d-%H%M)"
 
           NOTES_FILE="$(mktemp)"
           cat > "${NOTES_FILE}" <<EOF
-          SG350H (star_sg350h) + HX5-FM1Pro (zte_hx5_fm1pro) 固件 + SDK + ImageBuilder
+          SG350H (star_sg350h, zte/zx279133) + HX5-FM1Pro (zte_hx5_fm1pro, zte/zx279132) 固件 + SDK + ImageBuilder
 
           - Release tag：${TAG}
           - 上游：https://github.com/${UPSTREAM_REPO}/commit/${COMMIT_SHA}
@@ -617,10 +639,7 @@ jobs:
           fi
 
           gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" --clobber \
-            "${OUT}"/*.bin \
-            "${OUT}"/*.itb \
-            "${OUT}"/*sdk*.tar.* \
-            "${OUT}"/*imagebuilder*.tar.* \
+            "${UPLOAD_FILES[@]}" \
             SHA256SUMS.txt
 
           echo "### Release" >> "$GITHUB_STEP_SUMMARY"
