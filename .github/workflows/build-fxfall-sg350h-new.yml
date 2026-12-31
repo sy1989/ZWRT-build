@@ -708,9 +708,14 @@ jobs:
             done
           done <<< "${BUILD_PROFILES}"
 
-          FIRMWARE=( "${OUT_DIRS[@]}"/*.bin "${OUT_DIRS[@]}"/*.itb )
-          SDK=( "${OUT_DIRS[@]}"/*sdk*.tar.* )
-          IB=( "${OUT_DIRS[@]}"/*imagebuilder*.tar.* )
+          # 注意："${OUT_DIRS[@]}"/*.bin 只会把通配符拼到最后一个元素，
+          # 前面的元素会原样入组（目录被当成文件），必须逐目录追加。
+          FIRMWARE=(); SDK=(); IB=()
+          for out in "${OUT_DIRS[@]}"; do
+            FIRMWARE+=( "$out"/*.bin "$out"/*.itb )
+            SDK+=( "$out"/*sdk*.tar.* )
+            IB+=( "$out"/*imagebuilder*.tar.* )
+          done
           [ "${#FIRMWARE[@]}" -gt 0 ] || { echo "::error::未找到固件镜像"; exit 1; }
           [ "${#SDK[@]}" -gt 0 ] || { echo "::error::未找到 SDK 包"; exit 1; }
           [ "${#IB[@]}" -gt 0 ] || { echo "::error::未找到 ImageBuilder 包"; exit 1; }
