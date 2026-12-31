@@ -10,6 +10,15 @@
 # host 工具与用户态包（build_dir/target-* 与 TOOLCHAIN_DIR_NAME 不含 SUBTARGET），
 # 第二个 subtarget 只重编内核 + kmod（build_dir/linux-zte_<subtarget> 独立）。
 #
+# 缓存策略（工具链缓存 + 独立 ccache 滚动缓存，参考 qwe-qaq/Actions-ZWRT-ZX2791XX）：
+#   - 工具链缓存：只缓存 staging_dir/host* 与 staging_dir/tool*，key = 前缀 +
+#     tools/toolchain/include/scripts/rules.mk/Makefile/feeds.conf.default 的 git 树哈希，
+#     与上游 HEAD 解耦；上游只改 target/、package/ 时仍精确命中，省掉 ~12 分钟工具链编译。
+#     工具链编译完立即存 -early，编译成功后再存正式条目（失败也不丢工具链）。
+#   - ccache 独立滚动：key 带 run_id/run_attempt，restore-keys 按前缀取最近一份，
+#     每轮存新条目累积命中。
+#   - cache-rollover job 在 build 后清理旧代，控制 10GB 缓存配额。
+#
 # 流程：
 #   1) 计算本次 Release tag：默认东八区「前一天」的日期 YY.MM.DD
 #      （例如 12 月 9 日凌晨构建 -> 26.12.08），手动触发时可自定义。
@@ -182,8 +191,9 @@ jobs:
       CCACHE_COMPILERCHECK: content
       # __FILE__、locale、时间宏不应导致不同 run 之间缓存失配。
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
-      # 单个缓存条目上限 4G，给仓库 10G 总额留出余量（旧条目由 LRU 回收）。
-      CCACHE_MAXSIZE: 4G
+      # 单个缓存条目上限 6G（压缩后约 1.5~2G）；旧代由 cache-rollover job 清理，
+      # 避免每轮新条目把仓库 10GB 配额撑爆。
+      CCACHE_MAXSIZE: 6G
 
     steps:
       - name: Checkout 上游源码（pin 到 check 时的 SHA）
@@ -249,8 +259,45 @@ jobs:
             bzip2 xz-utils
           ccache --version | head -1
 
+      # 工具链指纹只取决定 tools/toolchain 产物的目录与文件，与上游 commit SHA 解耦：
+      # 上游只改 target/、package/ 时 key 不变，工具链一步不编；改这些路径才换新一代。
+      # 两 subtarget 共用同一工具链（ARCH/CPU_TYPE/LIBC 一致），故不把 subtarget 放进 key。
+      - name: 计算工具链指纹与缓存 key
+        id: cache-key
+        run: |
+          set -euo pipefail
+          h=""
+          for p in tools toolchain include scripts rules.mk Makefile feeds.conf.default; do
+            t="$(git rev-parse "HEAD:${p}" 2>/dev/null || echo missing)"
+            h="${h}${p}:${t}"$'\n'
+          done
+          TC_HASH="$(printf '%s' "$h" | sha1sum | awk '{print $1}')"
+          [ -n "${TC_HASH}" ] || TC_HASH="unknown"
+          TC_KEY="toolchain-zte-${TC_HASH}"
+          CCACHE_KEY="ccache-zte-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "toolchain_hash=${TC_HASH}" >> "$GITHUB_OUTPUT"
+          echo "tc-key=${TC_KEY}" >> "$GITHUB_OUTPUT"
+          echo "ccache-key=${CCACHE_KEY}" >> "$GITHUB_OUTPUT"
+          echo "工具链指纹: ${TC_HASH}"
+          echo "工具链 key: ${TC_KEY}"
+          echo "ccache key: ${CCACHE_KEY}"
+
+      # 只缓存 host 与交叉工具链，不缓存 target-*（那是固件包安装标记，会阻止重新打包）。
+      - name: 恢复工具链缓存
+        id: toolchain-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ github.workspace }}/staging_dir/host*
+            ${{ github.workspace }}/staging_dir/tool*
+          key: ${{ steps.cache-key.outputs.tc-key }}
+          restore-keys: |
+            ${{ steps.cache-key.outputs.tc-key }}-early
+            toolchain-zte-
+
       # 拆成 restore + save：自动 post-save 在后续步骤失败时会被 skipped，
       # 显式 save 带 if: always() 才能把已经编出来的 .o 存下来。
+      # ccache 独立滚动：key 带 run_id/run_attempt，restore-keys 只按前缀取最新一份。
       - name: 恢复 ccache 缓存
         id: ccache-restore
         uses: actions/cache/restore@v4
@@ -258,15 +305,9 @@ jobs:
           # OpenWrt 的 rules.mk 强制 CCACHE_DIR=$(TOPDIR)/.ccache，
           # 不是 ccache 默认的 ~/.cache/ccache，路径写错缓存永远是空的。
           path: ${{ github.workspace }}/.ccache
-          # key 带 run_id：GitHub 缓存条目不可变，若只按 SHA 命名，同 SHA 重跑
-          # 命中旧条目后会跳过 save，后续新编出的对象就存不进去（失败后补跑尤其明显）。
-          # 参考 fxfall/ZWRT#269：每次 run 写一个新条目，保存前先由 restore-keys
-          # 恢复最近一次同机型缓存，实现增量累积。
-          key: ccache-zte-${{ needs.check.outputs.sha }}-${{ github.run_id }}
+          key: ${{ steps.cache-key.outputs.ccache-key }}
           restore-keys: |
-            ccache-zte-${{ needs.check.outputs.sha }}-
             ccache-zte-
-            ccache-
 
       - name: 配置 ccache 上限
         run: |
@@ -291,6 +332,78 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      # 工具链缓存命中时刷新 host/toolchain 侧 stamp 让 make 认账（绝不碰 target-*/stamp，
+      # 那会让固件包不重编）；非精确命中则清掉 compile 戳并预编 tools/toolchain，
+      # 编完立即由下一步存 -early，避免后续编译失败把 12 分钟工具链白丢。
+      - name: 准备工具链（缓存恢复 / 预编译）
+        id: toolchain
+        env:
+          TC_KEY: ${{ steps.cache-key.outputs.tc-key }}
+          MATCHED: ${{ steps.toolchain-restore.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          EXACT=false
+          if [ -n "${MATCHED}" ] && { [ "${MATCHED}" = "${TC_KEY}" ] || [ "${MATCHED}" = "${TC_KEY}-early" ]; }; then
+            EXACT=true
+          fi
+          echo "工具链缓存匹配: ${MATCHED:-（无）} / 精确命中=${EXACT}"
+
+          if [ -n "${MATCHED}" ]; then
+            # 只刷新 host/toolchain 的 stamp；target-*/stamp 保持原样。
+            while IFS= read -r d; do
+              [ -d "${d}" ] || continue
+              find "${d}" -type f -exec touch {} + 2>/dev/null || true
+            done < <(find staging_dir -type d -name stamp -not -path '*target*' 2>/dev/null)
+            find staging_dir -maxdepth 1 -type d -exec touch {} + 2>/dev/null || true
+            mkdir -p tmp && echo 1 > tmp/.build
+
+            if [ "${EXACT}" = "true" ]; then
+              echo "精确命中：保留 tools / toolchain 的 compile 戳，后续 make 直接跳过"
+            else
+              # 旧工具链指纹回退：删 compile 戳迫使重编（ccache 会加速）。
+              rm -f staging_dir/host/stamp/.tools_compile* 2>/dev/null || true
+              for d in staging_dir/toolchain-*/stamp; do
+                [ -d "${d}" ] || continue
+                rm -f "${d}"/.toolchain_compile 2>/dev/null || true
+              done
+              echo "非精确命中：已清 compile 戳，本轮重编工具链"
+            fi
+          fi
+
+          if [ "${EXACT}" != "true" ]; then
+            # tools/install 与 toolchain/install 需要 .config 决定 ARCH/CPU_TYPE/LIBC；
+            # 写一份最小配置即可，后面主循环会按完整模板重新生成 .config。
+            read -r first_sub _rest <<< "${BUILD_PROFILES}"
+            {
+              echo "CONFIG_TARGET_${ZWRT_TARGET}=y"
+              echo "CONFIG_TARGET_${ZWRT_TARGET}_${first_sub}=y"
+              echo "CONFIG_DEVEL=y"
+              echo "CONFIG_CCACHE=y"
+            } > .config
+            make defconfig
+
+            for i in 1 2 3; do
+              make tools/download toolchain/download -j8 && break || {
+                echo "::warning::工具链源码下载第 ${i} 次失败"
+                sleep 5
+              }
+            done
+            find dl -maxdepth 1 -type f \( -name '*.dl' -o -name '*.hash' \) -delete 2>/dev/null || true
+
+            make tools/install -j"$(nproc)" || make tools/install -j1 V=s
+            make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
+            mkdir -p tmp && echo 1 > tmp/.build
+            echo "工具链预编译完成"
+          fi
+
+          {
+            echo "### 工具链缓存"
+            echo ""
+            echo "- 恢复自：\`${MATCHED:-（无，冷编译）}\`"
+            echo "- 精确命中：${EXACT}"
+            echo "- 本轮编译工具链：$([ "${EXACT}" = true ] && echo 否 || echo 是)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # OpenWrt 的 Subtarget 是 Kconfig choice（一次只能选一个），因此在同一份
       # checkout 里按 BUILD_PROFILES 顺序编两次：dl/、交叉工具链、host 工具与
@@ -536,13 +649,35 @@ jobs:
           CCACHE_DIR="$PWD/.ccache" ccache --show-config | grep -E 'max_size|cache_dir' || true
           CCACHE_DIR="$PWD/.ccache" ccache -s || true
 
+      # 工具链 -early：工具链编完就先存，即使后续编译失败也不丢（精确命中则跳过）。
+      - name: 保存工具链缓存（early）
+        if: always() && steps.toolchain.outcome == 'success' && steps.toolchain-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/staging_dir/host*
+            ${{ github.workspace }}/staging_dir/tool*
+          key: ${{ steps.cache-key.outputs.tc-key }}-early
+
+      # 工具链正式条目：整轮成功后再存；上次命中 -early 的那轮在此补齐正式条目。
+      - name: 保存工具链缓存（正式）
+        if: success() && steps.toolchain.outcome == 'success' && steps.toolchain-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/staging_dir/host*
+            ${{ github.workspace }}/staging_dir/tool*
+          key: ${{ steps.cache-key.outputs.tc-key }}
+
       - name: 保存 ccache 缓存
         if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+          key: ${{ steps.cache-key.outputs.ccache-key }}
 
       - name: 保存 dl 源码缓存
         if: always()
@@ -678,3 +813,80 @@ jobs:
             tail -n 80 build.log 2>/dev/null || echo "(无 build.log)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # build 之后清理旧代：ccache 按轮滚动、工具链按指纹换代、dl 只留最新一份，
+  # 防止每轮新增条目把仓库 10GB 缓存配额撑爆（旧条目会被 LRU 提前回收，
+  # 导致 ccache 命中率抖动）。
+  cache-rollover:
+    name: 清理旧代缓存
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 按前缀保留最新条目
+        run: |
+          set -euo pipefail
+          CACHE_LIST="$(mktemp)"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?per_page=100" > "${CACHE_LIST}"
+          python3 - "${CACHE_LIST}" <<'PY'
+          import json, os, subprocess, sys
+
+          raw = open(sys.argv[1], encoding='utf-8').read()
+          dec = json.JSONDecoder()
+          items = []
+          pos = 0
+          while pos < len(raw):
+              while pos < len(raw) and raw[pos].isspace():
+                  pos += 1
+              if pos >= len(raw):
+                  break
+              obj, pos = dec.raw_decode(raw, pos)
+              items.extend(obj.get('actions_caches', []))
+
+          prefixes = ('ccache-zte-', 'toolchain-zte-', 'dl-zte-')
+          items = [c for c in items if c['key'].startswith(prefixes)]
+          items.sort(key=lambda c: c.get('last_accessed_at', ''), reverse=True)
+
+          def base_of(key):
+              return key[:-6] if key.endswith('-early') else key
+
+          keep = set()
+          # ccache 滚动缓存：保留最新 2 份（新一份损坏时还有上一份兜底）
+          keep.update(c['id'] for c in [x for x in items if x['key'].startswith('ccache-zte-')][:2])
+          # dl 源码包：内容变化不大，只留最新一份
+          keep.update(c['id'] for c in [x for x in items if x['key'].startswith('dl-zte-')][:1])
+          # 工具链：按指纹代保留最新 2 代；同代若正式条目已存在则删掉 -early
+          tc = [c for c in items if c['key'].startswith('toolchain-zte-')]
+          bases = []
+          for c in tc:
+              b = base_of(c['key'])
+              if b not in bases:
+                  bases.append(b)
+          for b in bases[:2]:
+              group = [c for c in tc if base_of(c['key']) == b]
+              formal = [c for c in group if not c['key'].endswith('-early')]
+              keep.add((formal or group)[0]['id'])
+
+          deleted = 0
+          for c in items:
+              if c['id'] in keep:
+                  continue
+              r = subprocess.run(
+                  ['gh', 'api', '-X', 'DELETE',
+                   f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches/{c['id']}"],
+                  capture_output=True, text=True)
+              if r.returncode == 0:
+                  deleted += 1
+                  print('deleted:', c['key'])
+              else:
+                  print('::warning::删除失败', c['key'], r.stderr.strip()[:200])
+
+          print(f'保留 {len(keep)} 条，删除 {deleted} 条')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write(f'### 缓存轮换\n\n- 保留 {len(keep)} 条，删除 {deleted} 条\n')
+          PY
